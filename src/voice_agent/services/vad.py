@@ -74,7 +74,7 @@ class VADService(BaseService):
             # Use the dynamic variable 'current_threshold'
             if speech_prob > current_threshold:
                 # INTERRUPTION DETECTED (or regular speech)
-                self.logger.debug(f"Speech Detected | Volume: {speech_prob:.4f}")
+                self.logger.debug(f"Speech Detected | Volume: {speech_prob:.4f} | Current Threshold: {current_threshold}")
                 
                 # --- SAFETY CHECK ---
                 # If the agent started speaking while this chunk was in the queue, DROP IT.
