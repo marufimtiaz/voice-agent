@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Model directories
+models/hub/
+models/kokoro/
+models/whisper/
+
+# Sensitive files
+.env

@@ -1,0 +1,37 @@
+[project]
+name = "voice-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "marufimtiaz", email = "imaruf3113@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "asyncio>=4.0.0",
+    "colorlog>=6.10.1",
+    "fastapi[standard]>=0.128.0",
+    "faster-whisper>=1.2.1",
+    "kokoro-onnx>=0.4.9",
+    "numpy>=2.4.0",
+    "ollama>=0.6.1",
+    "phonemizer>=3.3.0",
+    "pyaudio>=0.2.14",
+    "pydantic-settings>=2.12.0",
+    "scipy>=1.16.3",
+    "sounddevice>=0.5.3",
+    "soundfile>=0.13.1",
+    "torch>=2.9.1",
+    "torchaudio>=2.9.1",
+    "uvicorn[standard]>=0.40.0",
+]
+
+[project.scripts]
+voice-agent = "voice_agent.main:app"
+
+[build-system]
+requires = ["uv_build>=0.9.21,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.fastapi]
+app = "voice_agent.main:app"

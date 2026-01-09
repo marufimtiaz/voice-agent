@@ -1,0 +1,22 @@
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    # Audio Settings
+    SAMPLE_RATE: int = 16000  # 16kHz is standard for Whisper/VAD
+    OUTPUT_SAMPLE_RATE: int = 24000  # 24kHz for better TTS quality
+    CHANNELS: int = 1
+    BLOCK_SIZE: int = 512     # Number of frames per buffer
+    
+    # AI Settings
+    OLLAMA_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "gpt-oss:20b-cloud"
+    WHISPER_MODEL: str = "base.en"
+    
+    # Paths
+    KOKORO_MODEL_PATH: str = "models/kokoro/kokoro-v1.0.onnx"
+    KOKORO_VOICES_PATH: str = "models/kokoro/voices-v1.0.bin"
+
+    class Config:
+        env_file = ".env"
+
+settings = Settings()

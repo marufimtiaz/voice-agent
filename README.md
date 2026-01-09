@@ -1,0 +1,1 @@
+uv run fastapi dev src/voice_agent/main.py

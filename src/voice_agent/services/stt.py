@@ -1,0 +1,72 @@
+import asyncio
+import os
+import numpy as np
+from faster_whisper import WhisperModel
+
+from voice_agent.services.base import BaseService
+from voice_agent.config import settings
+from voice_agent.core.queue_manager import AudioChunk
+
+class STTService(BaseService):
+    def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
+        super().__init__(name="STT")
+        self.input_queue = input_queue
+        self.output_queue = output_queue
+        
+        # --- CONFIGURATION ---
+        # "tiny.en" is fastest (instant). "base.en" is smarter but slower.
+        # "small.en" is the smartest you can run on CPU reasonably.
+        self.model_size = settings.WHISPER_MODEL # e.g., "base.en"
+        
+        # Define where to save the model locally
+        project_root = os.getcwd()
+        model_dir = os.path.join(project_root, "models", "whisper")
+        os.makedirs(model_dir, exist_ok=True)
+        
+        self.logger.info(f"Loading Whisper model '{self.model_size}'...")
+        
+        # Load the model
+        # device="auto" checks for CUDA (NVIDIA) -> CPU
+        # compute_type="int8" is best for CPU speed
+        self.model = WhisperModel(
+            self.model_size, 
+            device="auto", 
+            compute_type="int8", 
+            download_root=model_dir
+        )
+        self.logger.info("Whisper Model Loaded.")
+
+    async def process(self):
+        loop = asyncio.get_running_loop()
+        
+        while self.is_running:
+            # Get speech audio from VAD
+            chunk: AudioChunk = await self.input_queue.get()
+            
+            # Run transcription in a separate thread to avoid blocking the event loop
+            # This is critical for keeping audio input smooth
+            text = await loop.run_in_executor(None, self._transcribe, chunk.data)
+            
+            if text:
+                self.logger.info(f"User said: '{text}'")
+                await self.output_queue.put(text)
+            
+            self.input_queue.task_done()
+
+    def _transcribe(self, audio_data: np.ndarray) -> str:
+        """
+        Blocking function that runs inside the thread executor.
+        """
+        # Faster-Whisper expects audio as a float32 NumPy array (which we have)
+        # beam_size=1 is "Greedy Decode" -> Faster, slightly less accurate.
+        # beam_size=5 is standard -> Slower, more accurate.
+        segments, info = self.model.transcribe(
+            audio_data, 
+            beam_size=1, 
+            language="en",
+            vad_filter=False # We already did VAD!
+        )
+        
+        # Combine all segments into one string
+        full_text = " ".join([segment.text for segment in segments]).strip()
+        return full_text
