@@ -10,10 +10,12 @@ from voice_agent.core.queue_manager import queues
 from voice_agent.services.audio_input import AudioInputService
 from voice_agent.services.vad import VADService
 from voice_agent.services.local.stt import STTService
-from voice_agent.services.local.llm import LLMService
+from voice_agent.services.local.llm import LLMService as LocalLLM
+from voice_agent.services.cloud.llm import CloudLLMService
 from voice_agent.services.local.tts import TTSService
 from voice_agent.services.audio_output import AudioOutputService
 
+from voice_agent.config import settings
 logger = get_logger("Main")
 
 @asynccontextmanager
@@ -29,9 +31,16 @@ async def lifespan(app: FastAPI):
     input_svc = AudioInputService(queues.audio_input)
     vad_svc = VADService(queues.audio_input, queues.transcribe)
     stt_svc = STTService(queues.transcribe, queues.llm_input)
-    llm_svc = LLMService(queues.llm_input, queues.tts_input)
     tts_svc = TTSService(queues.tts_input, queues.audio_output)
     output_svc = AudioOutputService(queues.audio_output)
+
+    # 2. DECIDE: Local Brain or Cloud Brain?
+    if settings.MODE == "CLOUD":
+        logger.info(f"Booting CLOUD Brain ({settings.OPENROUTER_MODEL})...")
+        llm_svc = CloudLLMService(queues.llm_input, queues.tts_input)
+    else:
+        logger.info("Booting LOCAL Brain (Ollama)...")
+        llm_svc = LocalLLM(queues.llm_input, queues.tts_input)
 
     # Schedule them to run in the background
     # We keep references to the tasks so we can cancel them later

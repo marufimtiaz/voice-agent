@@ -2,8 +2,11 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     # Controls which services to load: "LOCAL" or "CLOUD"
-    MODE: str = "LOCAL"
-    
+    MODE: str = "CLOUD"
+
+    OPENROUTER_API_KEY: str = "" # Default to empty string
+    OPENROUTER_MODEL: str = "xiaomi/mimo-v2-flash:free"
+
     # Audio Settings
     SAMPLE_RATE: int = 16000  # 16kHz is standard for Whisper/VAD
     OUTPUT_SAMPLE_RATE: int = 24000  # 24kHz for better TTS quality
