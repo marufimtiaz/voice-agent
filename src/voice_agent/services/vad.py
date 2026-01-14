@@ -14,10 +14,16 @@ class VADService(BaseService):
         self.output_queue = output_queue
         
         # Accumulators
-        self.speech_buffer = []      # Holds confirmed speech frames for STT
-        self.raw_buffer = np.array([], dtype=np.float32) # Holds incoming raw audio bytes
+        self.speech_buffer = []      
+        self.raw_buffer = np.array([], dtype=np.float32) 
         
-        # Load Model
+        # --- NEW: Silence Logic ---
+        # How long to wait before deciding the user is finished?
+        # 0.6s is a good balance for conversational pacing.
+        self.silence_threshold_seconds = 0.6
+        self.current_silence_windows = 0
+        
+        # Load Model (Same as before)
         project_root = os.getcwd()
         local_hub_dir = os.path.join(project_root, "models", "hub")
         torch.hub.set_dir(local_hub_dir)
@@ -30,57 +36,78 @@ class VADService(BaseService):
             trust_repo=True
         )
         self.model, utils = result
-        
         self.threshold = 0.5
-        # Silero VAD Window Size (512 for 16k, 256 for 8k)
+        
+        # Window Calculation
         self.window_size = 512 if settings.SAMPLE_RATE == 16000 else 256
+        
+        # Calculate how many silent windows equal 0.6 seconds
+        # Window Duration = 512 / 16000 = 0.032s (32ms)
+        # Limit = 0.6 / 0.032 = ~19 windows
+        window_duration = self.window_size / settings.SAMPLE_RATE
+        self.max_silence_windows = int(self.silence_threshold_seconds / window_duration)
 
     async def process(self):
-        self.logger.info(f"VAD Active. Window Size: {self.window_size}")
+        self.logger.info(f"VAD Active. Pause Limit: {self.silence_threshold_seconds}s")
         
         while self.is_running:
             chunk: AudioChunk = await self.input_queue.get()
             
-            # 1. Add new data to the raw buffer
+            # 1. Add to raw buffer
             self.raw_buffer = np.concatenate((self.raw_buffer, chunk.data))
             
-            # 2. Process in chunks of 'window_size' (e.g. 512)
+            # 2. Process windows
             while len(self.raw_buffer) >= self.window_size:
-                # Extract exactly 512 samples
                 window = self.raw_buffer[:self.window_size]
                 self.raw_buffer = self.raw_buffer[self.window_size:]
                 
-                # Run Model
                 audio_tensor = torch.from_numpy(window)
                 with torch.no_grad():
                     speech_prob = self.model(audio_tensor, settings.SAMPLE_RATE).item()
                 
-                # --- SPEECH LOGIC (Per Window) ---
+                # --- SPEECH DETECTED ---
                 if speech_prob > self.threshold:
-                    # A. Barge-In Check
+                    # Reset silence counter because user is talking
+                    self.current_silence_windows = 0
+                    
+                    # Barge-In Logic
                     if queues.is_agent_speaking:
-                        self.logger.info(f"Interrupt! (Prob: {speech_prob:.2f})")
+                        self.logger.info(f"⚡ Interrupt! (Prob: {speech_prob:.2f})")
                         queues.interrupt_signal.set()
                         queues.clear_audio_output()
                         queues.is_agent_speaking = False
                     
-                    # B. Collect Speech
                     self.speech_buffer.append(window)
                     
+                # --- SILENCE DETECTED ---
                 else:
-                    # C. Silence Detected -> Flush Speech Buffer
+                    # Only start counting silence if we have already collected some speech.
+                    # (Ignores ambient noise before the user starts talking)
                     if len(self.speech_buffer) > 0:
-                        full_speech = np.concatenate(self.speech_buffer)
-                        duration = len(full_speech) / settings.SAMPLE_RATE
+                        self.current_silence_windows += 1
                         
-                        # Minimum speech duration (0.3s) to avoid clicks
-                        if duration > 0.3:
-                            # self.logger.info(f"Sent Speech: {duration:.2f}s")
-                            await self.output_queue.put(AudioChunk(
-                                data=full_speech,
-                                sample_rate=settings.SAMPLE_RATE
-                            ))
-                        
-                        self.speech_buffer = []
+                        # We append the silence to the buffer too!
+                        # This creates a natural "pause" in the recording sent to STT.
+                        self.speech_buffer.append(window)
+
+                        # CHECK: Have we been silent too long?
+                        if self.current_silence_windows > self.max_silence_windows:
+                            # Yes, user is done.
+                            
+                            # Optional: Trim the trailing silence off the end so STT processes faster
+                            # We slice off the last 'max_silence_windows' frames
+                            cutoff = len(self.speech_buffer) - self.current_silence_windows
+                            final_speech = np.concatenate(self.speech_buffer[:cutoff])
+                            
+                            duration = len(final_speech) / settings.SAMPLE_RATE
+                            if duration > 0.2: # Min duration filter
+                                await self.output_queue.put(AudioChunk(
+                                    data=final_speech,
+                                    sample_rate=settings.SAMPLE_RATE
+                                ))
+                            
+                            # Reset
+                            self.speech_buffer = []
+                            self.current_silence_windows = 0
 
             self.input_queue.task_done()

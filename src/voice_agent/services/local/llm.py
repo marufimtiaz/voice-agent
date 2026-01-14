@@ -5,7 +5,7 @@ import re
 from voice_agent.services.base import BaseService
 from voice_agent.config import settings
 
-class LLMService(BaseService):
+class LocalLLMService(BaseService):
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
         super().__init__(name="LLM")
         self.input_queue = input_queue

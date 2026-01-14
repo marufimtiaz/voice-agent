@@ -2,9 +2,9 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     # Controls which services to load: "LOCAL" or "CLOUD"
-    MODE: str = "CLOUD"           # "LOCAL" or "CLOUD" (Brain)
+    MODE: str = "LOCAL"           # "LOCAL" or "CLOUD" (Brain)
     IO_MODE: str = "WEBSOCKET"    # "DEVICE" (Mic/Speaker) or "WEBSOCKET" (Phone/Twilio)
-    
+
     OPENROUTER_API_KEY: str = "" # Default to empty string
     OPENROUTER_MODEL: str = "xiaomi/mimo-v2-flash:free"
 
