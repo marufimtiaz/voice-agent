@@ -9,9 +9,9 @@ from voice_agent.core.queue_manager import queues
 # Service Imports
 from voice_agent.services.audio_input import AudioInputService
 from voice_agent.services.vad import VADService
-from voice_agent.services.stt import STTService
-from voice_agent.services.llm import LLMService
-from voice_agent.services.tts import TTSService
+from voice_agent.services.local.stt import STTService
+from voice_agent.services.local.llm import LLMService
+from voice_agent.services.local.tts import TTSService
 from voice_agent.services.audio_output import AudioOutputService
 
 logger = get_logger("Main")
