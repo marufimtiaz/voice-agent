@@ -80,7 +80,7 @@ class CloudLLMService(BaseService):
                 # 2. SECONDARY: Long Pause Splitting (Commas)
                 # Only split on comma if the buffer is "long enough" (> 30 chars)
                 # This prevents chopping up "No, thanks" but splits long lectures.
-                if len(buffer) > 30 and token in [",", ":", ";", "—"]:
+                if len(buffer) > 20 and token in [",", ":", ";", "—"]:
                     # Find the last punctuation index to be safe
                     # (We simply flush the whole buffer because the token IS the punctuation)
                     await self._flush_buffer(buffer)

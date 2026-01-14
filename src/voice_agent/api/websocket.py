@@ -1,0 +1,128 @@
+import asyncio
+import json
+import base64
+import numpy as np
+from fastapi import WebSocket, WebSocketDisconnect
+from voice_agent.core.logger import get_logger  # <--- Use your logger
+
+from voice_agent.config import settings
+from voice_agent.core.queue_manager import queues, AudioChunk
+from voice_agent.utils.audio import resample_audio
+
+logger = get_logger("ConnectionManager")
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_socket: WebSocket | None = None
+        self.sender_task: asyncio.Task | None = None
+        self.lock = asyncio.Lock()
+
+    async def handle_connection(self, websocket: WebSocket):
+        await websocket.accept()
+        
+        # --- SINGLETON ENFORCEMENT & CLEANUP ---
+        async with self.lock:
+            logger.info("Client Connecting... Running cleanup.")
+            
+            # 1. Kill old connection
+            if self.active_socket:
+                try:
+                    await self.active_socket.close()
+                    logger.warning("Closed previous socket.")
+                except: pass
+            
+            # 2. Kill zombie task
+            if self.sender_task and not self.sender_task.done():
+                self.sender_task.cancel()
+                try:
+                    await self.sender_task
+                except asyncio.CancelledError: pass
+                logger.warning("Killed zombie sender task.")
+
+            # 3. Purge Stale Audio
+            queues.clear_audio_output()
+            queues.interrupt_signal.clear()
+            queues.is_agent_speaking = False
+
+            # 4. Register New
+            self.active_socket = websocket
+            self.sender_task = asyncio.create_task(self._outbound_loop(websocket))
+            logger.info("Client Connected.")
+
+        # --- INBOUND LOOP ---
+        try:
+            while True:
+                message = await websocket.receive_text()
+                await self._process_incoming_message(message)
+                
+        except WebSocketDisconnect:
+            logger.info("Client Disconnected")
+        except Exception as e:
+            logger.error(f"WebSocket Error: {e}")
+        finally:
+            async with self.lock:
+                if self.active_socket == websocket:
+                    if self.sender_task: self.sender_task.cancel()
+                    self.active_socket = None
+                    queues.clear_audio_output()
+
+    async def _process_incoming_message(self, message: str):
+        data = json.loads(message)
+        event_type = data.get("event")
+
+        if event_type == "media":
+            payload = data["media"]["payload"]
+            audio_bytes = base64.b64decode(payload)
+            # Int16 -> Float32
+            audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+            
+            await queues.audio_input.put(AudioChunk(
+                data=audio_np,
+                sample_rate=settings.SAMPLE_RATE
+            ))
+            
+        elif event_type == "start":
+            logger.info(f"Stream Started: {data.get('streamSid')}")
+
+    async def _outbound_loop(self, websocket: WebSocket):
+        try:
+            while True:
+                chunk: AudioChunk = await queues.audio_output.get()
+                
+                if queues.interrupt_signal.is_set():
+                    queues.audio_output.task_done()
+                    continue
+
+                queues.is_agent_speaking = True
+                
+                # Resample
+                if chunk.sample_rate != settings.SAMPLE_RATE:
+                    audio_data = resample_audio(chunk.data, chunk.sample_rate, settings.SAMPLE_RATE)
+                else:
+                    audio_data = chunk.data
+
+                # Stream Slices
+                audio_int16 = (audio_data * 32767).astype(np.int16)
+                chunk_size = 3200 
+                
+                for i in range(0, len(audio_int16), chunk_size):
+                    if queues.interrupt_signal.is_set(): break
+                    if websocket.client_state.name != "CONNECTED": break
+
+                    slice_data = audio_int16[i : i + chunk_size]
+                    payload = base64.b64encode(slice_data.tobytes()).decode('utf-8')
+                    
+                    await websocket.send_text(json.dumps({
+                        "event": "media",
+                        "media": {"payload": payload}
+                    }))
+                    await asyncio.sleep(0)
+                
+                queues.is_agent_speaking = False
+                queues.audio_output.task_done()
+                
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Outbound Stream Error: {e}")
+            queues.is_agent_speaking = False
