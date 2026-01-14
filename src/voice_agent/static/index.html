@@ -2,33 +2,181 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Voice Agent Softphone</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Voice Agent</title>
     <style>
-        body { background: #1a1a1a; color: #fff; font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; }
-        .status { margin-bottom: 20px; color: #888; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
-        .phone { width: 300px; padding: 30px; background: #2a2a2a; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); text-align: center; }
+        :root {
+            --primary: #6366f1; /* Indigo */
+            --danger: #ef4444;  /* Red */
+            --bg-gradient: radial-gradient(circle at center, #1e1e24 0%, #000000 100%);
+            --glass: rgba(255, 255, 255, 0.05);
+            --border: rgba(255, 255, 255, 0.1);
+        }
+
+        body {
+            margin: 0;
+            height: 100vh;
+            background: var(--bg-gradient);
+            color: #fff;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 360px;
+            padding: 40px 30px;
+            background: var(--glass);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--border);
+            border-radius: 30px;
+            text-align: center;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 30px;
+        }
+
+        /* Status & Timer */
+        .header h2 {
+            margin: 0 0 8px 0;
+            font-weight: 600;
+            font-size: 1.5rem;
+            letter-spacing: -0.5px;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 16px;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 20px;
+            font-size: 0.85rem;
+            color: #a1a1aa;
+            font-variant-numeric: tabular-nums;
+            transition: all 0.3s ease;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: #52525b;
+            transition: background-color 0.3s ease;
+        }
+
+        .status-pill.active {
+            background: rgba(99, 102, 241, 0.15);
+            color: #e0e7ff;
+            border: 1px solid rgba(99, 102, 241, 0.3);
+        }
+
+        .status-pill.active .status-dot {
+            background-color: #818cf8;
+            box-shadow: 0 0 10px #818cf8;
+            animation: pulse 2s infinite;
+        }
+
+        /* Visualizer */
+        canvas {
+            width: 100%;
+            height: 80px;
+            border-radius: 12px;
+            opacity: 0.8;
+        }
+
+        /* Controls */
+        .controls {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            margin-top: 10px;
+        }
+
+        button {
+            width: 72px;
+            height: 72px;
+            border-radius: 50%;
+            border: none;
+            cursor: pointer;
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 28px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+        }
+
+        button:active { transform: scale(0.92); }
+        button:hover { filter: brightness(1.1); }
+
+        .btn-call {
+            background: var(--primary);
+            color: white;
+            box-shadow: 0 0 20px rgba(99, 102, 241, 0.4);
+        }
+
+        .btn-hangup {
+            background: #27272a; /* Muted dark */
+            color: var(--danger);
+            border: 1px solid rgba(239, 68, 68, 0.2);
+            display: none; /* Hidden by default */
+        }
         
-        button { width: 80px; height: 80px; border-radius: 50%; border: none; font-size: 24px; cursor: pointer; transition: transform 0.1s; display: inline-flex; align-items: center; justify-content: center; margin: 0 10px; }
-        button:active { transform: scale(0.95); }
-        .btn-call { background: #4CAF50; color: white; }
-        .btn-hangup { background: #F44336; color: white; display: none; }
-        
-        canvas { width: 100%; height: 60px; background: #000; margin-top: 20px; border-radius: 5px; opacity: 0.5; }
+        /* Show Hangup when active */
+        body.in-call .btn-call { display: none; }
+        body.in-call .btn-hangup { 
+            display: flex; 
+            background: rgba(239, 68, 68, 0.15);
+        }
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+
+        /* Mobile tweaks */
+        @media (max-width: 480px) {
+            .container {
+                height: 100vh;
+                max-width: 100%;
+                border-radius: 0;
+                border: none;
+                justify-content: center;
+                background: linear-gradient(180deg, #18181b 0%, #09090b 100%);
+            }
+        }
     </style>
 </head>
 <body>
 
-    <div class="phone">
-        <h2>AI Agent</h2>
-        <p id="status" class="status">Disconnected</p>
+    <div class="container">
+        <div class="header">
+            <h2>AI Assistant</h2>
+            <div class="status-pill" id="statusPill">
+                <div class="status-dot"></div>
+                <span id="statusText">Ready</span>
+            </div>
+        </div>
+
+        <canvas id="visualizer" width="600" height="160"></canvas>
         
         <div class="controls">
-            <button id="btnCall" class="btn-call">📞</button>
-            <button id="btnHangup" class="btn-hangup">❌</button>
+            <button id="btnCall" class="btn-call">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+            </button>
+            <button id="btnHangup" class="btn-hangup">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
         </div>
-        
-        <canvas id="visualizer"></canvas>
     </div>
 
 <script>
@@ -37,24 +185,26 @@
     let processor;
     let input;
     
-    // Timer Variables
-    let callStartTime;
-    let timerInterval;
-
+    // UI Elements
     const btnCall = document.getElementById('btnCall');
     const btnHangup = document.getElementById('btnHangup');
-    const statusLabel = document.getElementById('status');
+    const statusText = document.getElementById('statusText');
+    const statusPill = document.getElementById('statusPill');
     const canvas = document.getElementById('visualizer');
-    const canvasCtx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
+
+    // Timer
+    let callStartTime;
+    let timerInterval;
 
     btnCall.onclick = startCall;
     btnHangup.onclick = endCall;
 
     async function startCall() {
         try {
-            statusLabel.innerText = "Requesting Mic...";
+            updateStatus("Connecting...", false);
             
-            // 1. Get Microphone (Ask for 16k)
+            // 1. Microphone (16k preferred)
             const stream = await navigator.mediaDevices.getUserMedia({ 
                 audio: { 
                     sampleRate: 16000, 
@@ -64,22 +214,22 @@
                 } 
             });
 
-            // 2. Setup Audio Context (FORCE 16000Hz)
-            // This ensures the scriptProcessor runs at the rate the Server expects.
+            // 2. AudioContext (Force 16k for consistency)
             audioContext = new (window.AudioContext || window.webkitAudioContext)({ 
                 sampleRate: 16000,
                 latencyHint: 'interactive' 
             });
-            
             input = audioContext.createMediaStreamSource(stream);
             
-            // 3. Connect WebSocket
+            // 3. WebSocket
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             socket = new WebSocket(`${protocol}//${window.location.host}/media-stream`);
             
             socket.onopen = () => {
+                document.body.classList.add('in-call');
                 startTimer();
-                toggleUI(true);
+                updateStatus("00:00", true);
+                
                 socket.send(JSON.stringify({ 
                     event: "start", 
                     start: { streamSid: "web-client" } 
@@ -95,7 +245,6 @@
                     playAudioQueue(data.media.payload);
                 } 
                 else if (data.event === 'clear') {
-                    // Backend interrupt: Clear the timeline
                     nextStartTime = audioContext.currentTime; 
                 }
             };
@@ -103,13 +252,13 @@
             socket.onclose = () => endCall();
 
         } catch (err) {
-            alert("Mic Error: " + err.message);
-            statusLabel.innerText = "Error";
+            console.error(err);
+            alert("Microphone Error. Ensure you are on HTTPS or Localhost.");
+            updateStatus("Error", false);
         }
     }
 
     function startStreaming() {
-        // Buffer Size 512 = 32ms latency (Perfect for VAD)
         processor = audioContext.createScriptProcessor(512, 1, 1);
         input.connect(processor);
         processor.connect(audioContext.destination);
@@ -118,15 +267,16 @@
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             const inputData = e.inputBuffer.getChannelData(0);
+            
+            // Draw prettier visualizer
             drawVisualizer(inputData);
             
-            // Convert Float32 -> Int16
+            // Convert & Send
             const pcmData = new Int16Array(inputData.length);
             for (let i = 0; i < inputData.length; i++) {
                 pcmData[i] = Math.max(-1, Math.min(1, inputData[i])) * 0x7FFF;
             }
 
-            // Encode Base64 and Send
             const base64String = btoa(String.fromCharCode(...new Uint8Array(pcmData.buffer)));
             socket.send(JSON.stringify({
                 event: "media",
@@ -135,7 +285,7 @@
         };
     }
 
-    // --- AUDIO QUEUE (Strict Logic) ---
+    // --- AUDIO LOGIC ---
     let nextStartTime = 0;
     
     function playAudioQueue(base64Data) {
@@ -155,21 +305,31 @@
         source.connect(audioContext.destination);
 
         const currentTime = audioContext.currentTime;
-
-        // LOGIC: 
-        // If we are lagging behind (currentTime > nextStartTime), play IMMEDIATELY.
-        // If we are ahead (queueing up), play at nextStartTime.
-        if (nextStartTime < currentTime) {
-            nextStartTime = currentTime;
-        }
+        if (nextStartTime < currentTime) nextStartTime = currentTime;
         
         source.start(nextStartTime);
-        
-        // Stack the next block exactly at the end of this one
         nextStartTime += buffer.duration;
     }
 
-    // --- TIMER ---
+    function endCall() {
+        if (socket) socket.close();
+        if (audioContext) audioContext.close();
+        
+        stopTimer();
+        document.body.classList.remove('in-call');
+        updateStatus("Disconnected", false);
+        
+        // Reset Visualizer
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    // --- UI HELPERS ---
+    function updateStatus(text, isActive) {
+        statusText.innerText = text;
+        if (isActive) statusPill.classList.add('active');
+        else statusPill.classList.remove('active');
+    }
+
     function startTimer() {
         callStartTime = Date.now();
         timerInterval = setInterval(() => {
@@ -177,43 +337,58 @@
             const diff = Math.floor((now - callStartTime) / 1000);
             const m = Math.floor(diff / 60).toString().padStart(2, '0');
             const s = (diff % 60).toString().padStart(2, '0');
-            statusLabel.innerText = `Connected (${m}:${s})`;
+            updateStatus(`${m}:${s}`, true);
         }, 1000);
-        statusLabel.innerText = "Connected (00:00)";
     }
 
     function stopTimer() {
         clearInterval(timerInterval);
-        statusLabel.innerText = "Disconnected";
     }
 
-    function endCall() {
-        if (socket) socket.close();
-        if (audioContext) audioContext.close();
-        stopTimer();
-        toggleUI(false);
-    }
-
-    function toggleUI(active) {
-        btnCall.style.display = active ? 'none' : 'inline-flex';
-        btnHangup.style.display = active ? 'inline-flex' : 'none';
-    }
-
-    // --- VISUALIZER ---
+    // --- SYMMETRIC VISUALIZER ---
     function drawVisualizer(data) {
-        canvasCtx.fillStyle = '#2a2a2a'; 
-        canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
-        canvasCtx.lineWidth = 2;
-        canvasCtx.strokeStyle = '#4CAF50';
-        canvasCtx.beginPath();
-        const sliceWidth = canvas.width / data.length;
-        let x = 0;
-        for(let i = 0; i < data.length; i += 5) { 
-            const v = data[i] * 50 + 30;
-            if(i === 0) canvasCtx.moveTo(x, v); else canvasCtx.lineTo(x, v);
-            x += sliceWidth * 5;
+        // Clear background
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Config
+        const bars = 40; // Fewer bars for cleaner look
+        const step = Math.floor(data.length / bars);
+        const width = canvas.width / bars;
+        const centerY = canvas.height / 2;
+
+        ctx.fillStyle = '#818cf8'; // Indigo-400
+        
+        for (let i = 0; i < bars; i++) {
+            // Get average volume for this chunk
+            let sum = 0;
+            for (let j = 0; j < step; j++) {
+                sum += Math.abs(data[(i * step) + j]);
+            }
+            let avg = sum / step;
+            
+            // Smooth scaling
+            const height = Math.max(4, avg * 300); // Min height 4px
+            
+            // Draw rounded bar (Centered vertically)
+            const x = i * width + (width - 6) / 2; // Add spacing
+            const y = centerY - (height / 2);
+            
+            roundRect(ctx, x, y, 6, height, 3);
         }
-        canvasCtx.stroke();
+    }
+
+    // Helper for rounded rectangles (Canvas doesn't have this by default in old browsers)
+    function roundRect(ctx, x, y, w, h, r) {
+        if (w < 2 * r) r = w / 2;
+        if (h < 2 * r) r = h / 2;
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+        ctx.fill();
     }
 </script>
 </body>
