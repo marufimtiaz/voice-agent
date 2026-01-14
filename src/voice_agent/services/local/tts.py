@@ -60,8 +60,7 @@ class TTSService(BaseService):
             if audio is not None:
                 chunk = AudioChunk(data=audio, sample_rate=sample_rate)
                 
-                if not queues.is_agent_speaking: 
-                     await self.output_queue.put(chunk)
+                await self.output_queue.put(chunk)
             
             self.input_queue.task_done()
 
