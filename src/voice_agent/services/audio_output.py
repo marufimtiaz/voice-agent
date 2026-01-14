@@ -47,8 +47,13 @@ class AudioOutputService(BaseService):
                     
                     try:
                         for i in range(0, len(audio_data), block_size):
-                            # IMPORTANT: This tiny sleep lets the Event Loop check for 
-                            # shutdown signals (CancelledError) instantly.
+                            # CHECK FOR INTERRUPT
+                            if queues.interrupt_signal.is_set():
+                                self.logger.info("Playback Interrupted")
+                                stream.stop() # Stop hardware immediately
+                                queues.interrupt_signal.clear() # Reset signal
+                                break # Break the inner loop (stop current sentence)
+                                
                             await asyncio.sleep(0)
                             
                             # Write the slice

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice Agent Softphone</title>
+    <style>
+        body { background: #1a1a1a; color: #fff; font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+        .status { margin-bottom: 20px; color: #888; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+        .phone { width: 300px; padding: 30px; background: #2a2a2a; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); text-align: center; }
+        
+        button { width: 80px; height: 80px; border-radius: 50%; border: none; font-size: 24px; cursor: pointer; transition: transform 0.1s; display: inline-flex; align-items: center; justify-content: center; margin: 0 10px; }
+        button:active { transform: scale(0.95); }
+        .btn-call { background: #4CAF50; color: white; }
+        .btn-hangup { background: #F44336; color: white; display: none; }
+        
+        canvas { width: 100%; height: 60px; background: #000; margin-top: 20px; border-radius: 5px; opacity: 0.5; }
+    </style>
+</head>
+<body>
+
+    <div class="phone">
+        <h2>AI Agent</h2>
+        <p id="status" class="status">Disconnected</p>
+        
+        <div class="controls">
+            <button id="btnCall" class="btn-call">📞</button>
+            <button id="btnHangup" class="btn-hangup">❌</button>
+        </div>
+        
+        <canvas id="visualizer"></canvas>
+    </div>
+
+<script>
+    let socket;
+    let audioContext;
+    let processor;
+    let input;
+    
+    // Timer Variables
+    let callStartTime;
+    let timerInterval;
+
+    const btnCall = document.getElementById('btnCall');
+    const btnHangup = document.getElementById('btnHangup');
+    const statusLabel = document.getElementById('status');
+    const canvas = document.getElementById('visualizer');
+    const canvasCtx = canvas.getContext('2d');
+
+    btnCall.onclick = startCall;
+    btnHangup.onclick = endCall;
+
+    async function startCall() {
+        try {
+            statusLabel.innerText = "Requesting Mic...";
+            
+            // 1. Get Microphone (Ask for 16k)
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                audio: { 
+                    sampleRate: 16000, 
+                    echoCancellation: true, 
+                    noiseSuppression: true,
+                    autoGainControl: true
+                } 
+            });
+
+            // 2. Setup Audio Context (FORCE 16000Hz)
+            // This ensures the scriptProcessor runs at the rate the Server expects.
+            audioContext = new (window.AudioContext || window.webkitAudioContext)({ 
+                sampleRate: 16000,
+                latencyHint: 'interactive' 
+            });
+            
+            input = audioContext.createMediaStreamSource(stream);
+            
+            // 3. Connect WebSocket
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            socket = new WebSocket(`${protocol}//${window.location.host}/media-stream`);
+            
+            socket.onopen = () => {
+                startTimer();
+                toggleUI(true);
+                socket.send(JSON.stringify({ 
+                    event: "start", 
+                    start: { streamSid: "web-client" } 
+                }));
+                startStreaming();
+            };
+
+            socket.onmessage = async (event) => {
+                const data = JSON.parse(event.data);
+                
+                if (data.event === 'media') {
+                    if (audioContext.state === 'suspended') await audioContext.resume();
+                    playAudioQueue(data.media.payload);
+                } 
+                else if (data.event === 'clear') {
+                    // Backend interrupt: Clear the timeline
+                    nextStartTime = audioContext.currentTime; 
+                }
+            };
+
+            socket.onclose = () => endCall();
+
+        } catch (err) {
+            alert("Mic Error: " + err.message);
+            statusLabel.innerText = "Error";
+        }
+    }
+
+    function startStreaming() {
+        // Buffer Size 512 = 32ms latency (Perfect for VAD)
+        processor = audioContext.createScriptProcessor(512, 1, 1);
+        input.connect(processor);
+        processor.connect(audioContext.destination);
+
+        processor.onaudioprocess = (e) => {
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+            const inputData = e.inputBuffer.getChannelData(0);
+            drawVisualizer(inputData);
+            
+            // Convert Float32 -> Int16
+            const pcmData = new Int16Array(inputData.length);
+            for (let i = 0; i < inputData.length; i++) {
+                pcmData[i] = Math.max(-1, Math.min(1, inputData[i])) * 0x7FFF;
+            }
+
+            // Encode Base64 and Send
+            const base64String = btoa(String.fromCharCode(...new Uint8Array(pcmData.buffer)));
+            socket.send(JSON.stringify({
+                event: "media",
+                media: { payload: base64String }
+            }));
+        };
+    }
+
+    // --- AUDIO QUEUE (Strict Logic) ---
+    let nextStartTime = 0;
+    
+    function playAudioQueue(base64Data) {
+        const binaryString = atob(base64Data);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) { bytes[i] = binaryString.charCodeAt(i); }
+        const pcm16 = new Int16Array(bytes.buffer);
+        const float32 = new Float32Array(pcm16.length);
+        for(let i=0; i<pcm16.length; i++) { float32[i] = pcm16[i] / 32768.0; }
+
+        const buffer = audioContext.createBuffer(1, float32.length, 16000);
+        buffer.getChannelData(0).set(float32);
+
+        const source = audioContext.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioContext.destination);
+
+        const currentTime = audioContext.currentTime;
+
+        // LOGIC: 
+        // If we are lagging behind (currentTime > nextStartTime), play IMMEDIATELY.
+        // If we are ahead (queueing up), play at nextStartTime.
+        if (nextStartTime < currentTime) {
+            nextStartTime = currentTime;
+        }
+        
+        source.start(nextStartTime);
+        
+        // Stack the next block exactly at the end of this one
+        nextStartTime += buffer.duration;
+    }
+
+    // --- TIMER ---
+    function startTimer() {
+        callStartTime = Date.now();
+        timerInterval = setInterval(() => {
+            const now = Date.now();
+            const diff = Math.floor((now - callStartTime) / 1000);
+            const m = Math.floor(diff / 60).toString().padStart(2, '0');
+            const s = (diff % 60).toString().padStart(2, '0');
+            statusLabel.innerText = `Connected (${m}:${s})`;
+        }, 1000);
+        statusLabel.innerText = "Connected (00:00)";
+    }
+
+    function stopTimer() {
+        clearInterval(timerInterval);
+        statusLabel.innerText = "Disconnected";
+    }
+
+    function endCall() {
+        if (socket) socket.close();
+        if (audioContext) audioContext.close();
+        stopTimer();
+        toggleUI(false);
+    }
+
+    function toggleUI(active) {
+        btnCall.style.display = active ? 'none' : 'inline-flex';
+        btnHangup.style.display = active ? 'inline-flex' : 'none';
+    }
+
+    // --- VISUALIZER ---
+    function drawVisualizer(data) {
+        canvasCtx.fillStyle = '#2a2a2a'; 
+        canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
+        canvasCtx.lineWidth = 2;
+        canvasCtx.strokeStyle = '#4CAF50';
+        canvasCtx.beginPath();
+        const sliceWidth = canvas.width / data.length;
+        let x = 0;
+        for(let i = 0; i < data.length; i += 5) { 
+            const v = data[i] * 50 + 30;
+            if(i === 0) canvasCtx.moveTo(x, v); else canvasCtx.lineTo(x, v);
+            x += sliceWidth * 5;
+        }
+        canvasCtx.stroke();
+    }
+</script>
+</body>
+</html>

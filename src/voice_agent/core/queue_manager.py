@@ -26,4 +26,15 @@ class QueueManager:
 
     is_agent_speaking: bool = False
 
+    interrupt_signal: asyncio.Event = field(default_factory=asyncio.Event)
+    
+    def clear_audio_output(self):
+        """Empty the speaker queue instantly."""
+        while not self.audio_output.empty():
+            try:
+                self.audio_output.get_nowait()
+                self.audio_output.task_done()
+            except asyncio.QueueEmpty:
+                break
+
 queues = QueueManager()
