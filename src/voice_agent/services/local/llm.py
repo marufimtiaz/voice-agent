@@ -1,4 +1,5 @@
 import asyncio
+import time
 import ollama
 import json
 
@@ -21,6 +22,7 @@ class LocalLLMService(BaseLLMService):
     async def _generate_step(self) -> bool:
         try:
             loop = asyncio.get_running_loop()
+            start_time = time.perf_counter()
             
             # 1. STREAMING REQUEST
             def run_inference():
@@ -64,9 +66,12 @@ class LocalLLMService(BaseLLMService):
                 final_message["tool_calls"] = tool_calls
             
             self.messages.append(final_message)
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            self.logger.info(f"LLM Output ({duration_ms:.1f} ms, {len(full_content)} chars)")
             
             # 4. EXECUTE TOOLS (If any)
             if tool_calls:
+                self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
                 if not full_content.strip():
                      await self.output_queue.put("Let me check that for you.")
                 

@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 import soundfile as sf
 import numpy as np
 from kokoro_onnx import Kokoro
@@ -49,18 +50,24 @@ class TTSService(BaseService):
             if len(text) < 2:
                 self.input_queue.task_done()
                 continue
+            self.logger.info(f"TTS Input: {text[:120]}")
                 
             # Run generation in thread
+            start_time = time.perf_counter()
             audio, sample_rate = await loop.run_in_executor(
                 None, 
                 self._generate, 
                 text
             )
+            duration_ms = (time.perf_counter() - start_time) * 1000
             
             if audio is not None:
                 chunk = AudioChunk(data=audio, sample_rate=sample_rate)
                 
                 await self.output_queue.put(chunk)
+                self.logger.info(f"TTS Generated ({duration_ms:.1f} ms, {len(audio)} samples)")
+            else:
+                self.logger.error(f"TTS Generation Failed ({duration_ms:.1f} ms)")
             
             self.input_queue.task_done()
 

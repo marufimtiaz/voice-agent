@@ -106,6 +106,8 @@ class ConnectionManager:
                 chunk: AudioChunk = await queues.audio_output.get()
                 
                 if queues.interrupt_signal.is_set():
+                    logger.info("Outbound audio interrupted; clearing signal and dropping chunk.")
+                    queues.interrupt_signal.clear()
                     queues.audio_output.task_done()
                     continue
 

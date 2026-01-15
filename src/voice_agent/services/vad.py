@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 import torch
 import numpy as np
 from typing import Any
@@ -52,6 +53,7 @@ class VADService(BaseService):
         
         while self.is_running:
             chunk: AudioChunk = await self.input_queue.get()
+            start_time = time.perf_counter()
             
             # 1. Add to raw buffer
             self.raw_buffer = np.concatenate((self.raw_buffer, chunk.data))
@@ -105,6 +107,8 @@ class VADService(BaseService):
                                     data=final_speech,
                                     sample_rate=settings.SAMPLE_RATE
                                 ))
+                                elapsed_ms = (time.perf_counter() - start_time) * 1000
+                                self.logger.info(f"VAD Segment ({duration:.2f}s, {elapsed_ms:.1f} ms)")
                             
                             # Reset
                             self.speech_buffer = []

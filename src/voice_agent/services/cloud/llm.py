@@ -1,4 +1,5 @@
 import asyncio
+import time
 from typing import List
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -42,6 +43,7 @@ class CloudLLMService(BaseLLMService):
 
     async def _generate_step(self) -> bool:
         try:
+            start_time = time.perf_counter()
             strict_messages = self._adapt_messages_for_model()
 
             stream = await self.client.chat.completions.create(
@@ -74,6 +76,8 @@ class CloudLLMService(BaseLLMService):
 
             # Update Memory
             self.messages.append({"role": "assistant", "content": full_content})
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            self.logger.info(f"LLM Output ({duration_ms:.1f} ms, {len(full_content)} chars)")
             
             # FUTURE: Add tool execution here if Cloud needs it
             return False

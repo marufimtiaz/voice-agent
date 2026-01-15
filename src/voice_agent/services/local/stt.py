@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 import numpy as np
 from faster_whisper import WhisperModel
 
@@ -42,14 +43,18 @@ class STTService(BaseService):
         while self.is_running:
             # Get speech audio from VAD
             chunk: AudioChunk = await self.input_queue.get()
+            start_time = time.perf_counter()
             
             # Run transcription in a separate thread to avoid blocking the event loop
             # This is critical for keeping audio input smooth
             text = await loop.run_in_executor(None, self._transcribe, chunk.data)
+            duration_ms = (time.perf_counter() - start_time) * 1000
             
             if text:
-                self.logger.info(f"User said: '{text}'")
+                self.logger.info(f"STT Result ({duration_ms:.1f} ms): '{text}'")
                 await self.output_queue.put(text)
+            else:
+                self.logger.info(f"STT Empty ({duration_ms:.1f} ms)")
             
             self.input_queue.task_done()
 
