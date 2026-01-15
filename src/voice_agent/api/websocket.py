@@ -142,3 +142,23 @@ class ConnectionManager:
         except Exception as e:
             logger.error(f"Outbound Stream Error: {e}")
             queues.is_agent_speaking = False
+
+    async def shutdown(self) -> None:
+        """Gracefully stop any active connection and background tasks."""
+        async with self.lock:
+            if self.sender_task and not self.sender_task.done():
+                self.sender_task.cancel()
+                try:
+                    await self.sender_task
+                except asyncio.CancelledError:
+                    pass
+                self.sender_task = None
+
+            if self.active_socket is not None:
+                try:
+                    await self.active_socket.close(code=1001, reason="Server shutdown")
+                except Exception:
+                    pass
+                self.active_socket = None
+
+            queues.clear_audio_output()

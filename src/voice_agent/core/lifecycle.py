@@ -2,7 +2,7 @@ import asyncio
 from voice_agent.core.logger import get_logger
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import queues
-from voice_agent.core.database import init_db
+from voice_agent.core.database import init_db, async_engine
 from voice_agent.core.seed import seed_doctors
 
 # Service Imports
@@ -69,3 +69,5 @@ class ServiceManager:
         
         if self.tasks:
             await asyncio.gather(*self.tasks, return_exceptions=True)
+
+        await async_engine.dispose()

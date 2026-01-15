@@ -1,4 +1,5 @@
 import asyncio
+from typing import List
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
@@ -23,13 +24,25 @@ class CloudLLMService(BaseLLMService):
         
         self.set_system_prompt("You are a helpful voice assistant. Keep answers concise.")
 
+    def _adapt_messages_for_model(self) -> List[ChatCompletionMessageParam]:
+        """Adapt system messages for providers/models that don't support system/developer instructions."""
+        # Some OpenRouter providers (e.g., Google Gemini/Gemma) reject system/developer roles.
+        if settings.OPENROUTER_MODEL.startswith("google/"):
+            adapted: List[ChatCompletionMessageParam] = []
+            for i, msg in enumerate(self.messages):
+                if i == 0 and msg.get("role") == "system":
+                    adapted.append({
+                        "role": "user",
+                        "content": f"[System Instruction]\n{msg.get('content', '')}"  # type: ignore
+                    })
+                else:
+                    adapted.append(msg)  # type: ignore
+            return adapted
+        return self.messages  # type: ignore
+
     async def _generate_step(self) -> bool:
         try:
-            # We must cast the generic messages to strict OpenAI types because `self.messages`
-            # in Base (Dict[str, Any]) is too loose for the OpenAI client signature.
-            # In a real app, we might use a typed adapter, but casting is safe here since we control the inputs.
-            # noinspection PyTypeChecker
-            strict_messages: list[ChatCompletionMessageParam] = self.messages  # type: ignore
+            strict_messages = self._adapt_messages_for_model()
 
             stream = await self.client.chat.completions.create(
                 model=settings.OPENROUTER_MODEL,

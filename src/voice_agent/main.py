@@ -18,6 +18,7 @@ async def lifespan(app: FastAPI):
     await service_manager.start_services()
     yield
     # 2. Stop Brain
+    await connection_manager.shutdown()
     await service_manager.stop_services()
 
 app = FastAPI(lifespan=lifespan)
