@@ -10,6 +10,7 @@ from voice_agent.api.websocket import ConnectionManager
 # Initialize Managers
 service_manager = ServiceManager()
 connection_manager = ConnectionManager()
+connection_manager.service_manager = service_manager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

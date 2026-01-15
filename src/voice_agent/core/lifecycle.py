@@ -2,6 +2,8 @@ import asyncio
 from voice_agent.core.logger import get_logger
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import queues
+from voice_agent.core.database import init_db
+from voice_agent.core.seed import seed_doctors
 
 # Service Imports
 from voice_agent.services.vad import VADService
@@ -17,9 +19,15 @@ logger = get_logger("Lifecycle")
 class ServiceManager:
     def __init__(self):
         self.tasks = []
+        self.llm = None
 
     async def start_services(self):
         logger.info(f"Starting AI Services (Mode: {settings.MODE})...")
+        
+        # 0. Init DB
+        await init_db()
+        if settings.SEED_DB:
+            await seed_doctors()
         
         # Reset Queues
         queues.clear_audio_output()
@@ -32,10 +40,10 @@ class ServiceManager:
         # 2. Select LLM based on Config
         if settings.MODE == "LOCAL":
             logger.info("Brain: Local (Ollama)")
-            llm = LocalLLMService(queues.llm_input, queues.tts_input)
+            self.llm = LocalLLMService(queues.llm_input, queues.tts_input)
         else:
             logger.info("Brain: Cloud (OpenRouter)")
-            llm = CloudLLMService(queues.llm_input, queues.tts_input)
+            self.llm = CloudLLMService(queues.llm_input, queues.tts_input)
 
         # 3. Instantiate TTS
         tts = TTSService(queues.tts_input, queues.audio_output)
@@ -44,9 +52,14 @@ class ServiceManager:
         self.tasks = [
             asyncio.create_task(vad.start(), name="VAD"),
             asyncio.create_task(stt.start(), name="STT"),
-            asyncio.create_task(llm.start(), name="LLM"),
+            asyncio.create_task(self.llm.start(), name="LLM"),
             asyncio.create_task(tts.start(), name="TTS"),
         ]
+
+    async def reset_agent_memory(self):
+        """Called when a new call starts to clear history."""
+        if self.llm and hasattr(self.llm, "reset_state"):
+            self.llm.reset_state()
 
     async def stop_services(self):
         logger.info("Shutting down AI Services...")

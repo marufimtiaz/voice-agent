@@ -1,6 +1,7 @@
 import asyncio
 import json
 import base64
+from typing import Optional, TYPE_CHECKING
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 from voice_agent.core.logger import get_logger  # <--- Use your logger
@@ -11,25 +12,40 @@ from voice_agent.utils.audio import resample_audio
 
 logger = get_logger("ConnectionManager")
 
+if TYPE_CHECKING:
+    from voice_agent.core.lifecycle import ServiceManager
+
 class ConnectionManager:
     def __init__(self):
         self.active_socket: WebSocket | None = None
         self.sender_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
+        self.service_manager: Optional["ServiceManager"] = None
 
     async def handle_connection(self, websocket: WebSocket):
+        
+        # --- STRICT CONCURRENCY: BUSY SIGNAL ---
+        if self.active_socket is not None:
+            logger.warning("Connection Rejected: Line Busy")
+            await websocket.accept()
+            await websocket.close(code=1013, reason="Line Busy") # 1013 = Try Again Later
+            return
+
         await websocket.accept()
         
-        # --- SINGLETON ENFORCEMENT & CLEANUP ---
+        # --- SETUP ---
         async with self.lock:
+            # 0. Reset Brain
+            if self.service_manager is not None:
+                await self.service_manager.reset_agent_memory()
+
             logger.info("Client Connecting... Running cleanup.")
             
-            # 1. Kill old connection
+            # 1. Kill old connection check (Should be redundant now but keeping for safety)
             if self.active_socket:
-                try:
-                    await self.active_socket.close()
-                    logger.warning("Closed previous socket.")
-                except: pass
+                logger.error("Race condition detected in connection!")
+                await websocket.close()
+                return
             
             # 2. Kill zombie task
             if self.sender_task and not self.sender_task.done():

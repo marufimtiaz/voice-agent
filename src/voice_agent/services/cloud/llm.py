@@ -1,16 +1,13 @@
 import asyncio
-import re  # <--- NEW IMPORT
-from openai import AsyncOpenAI, APIError
+from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
-from voice_agent.services.base import BaseService
+from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
 
-class CloudLLMService(BaseService):
+class CloudLLMService(BaseLLMService):
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
-        super().__init__(name="LLM-Cloud")
-        self.input_queue = input_queue
-        self.output_queue = output_queue
+        super().__init__(name="LLM-Cloud", input_queue=input_queue, output_queue=output_queue)
         
         # ... client setup ...
         headers = {
@@ -24,31 +21,25 @@ class CloudLLMService(BaseService):
             default_headers=headers
         )
         
-        self.messages: list[ChatCompletionMessageParam] = [
-            {
-                "role": "system", 
-                "content": "You are a helpful voice assistant. Keep answers concise."
-            }
-        ]
+        self.set_system_prompt("You are a helpful voice assistant. Keep answers concise.")
 
-    async def process(self):
-        while self.is_running:
-            text = await self.input_queue.get()
-            self.messages.append({"role": "user", "content": text})
-            await self._generate_and_stream()
-            self.input_queue.task_done()
-
-    async def _generate_and_stream(self):
+    async def _generate_step(self) -> bool:
         try:
+            # We must cast the generic messages to strict OpenAI types because `self.messages`
+            # in Base (Dict[str, Any]) is too loose for the OpenAI client signature.
+            # In a real app, we might use a typed adapter, but casting is safe here since we control the inputs.
+            # noinspection PyTypeChecker
+            strict_messages: list[ChatCompletionMessageParam] = self.messages  # type: ignore
+
             stream = await self.client.chat.completions.create(
                 model=settings.OPENROUTER_MODEL,
-                messages=self.messages,
+                messages=strict_messages,
                 stream=True,
                 extra_body={"include_usage": False}
             )
             
+            full_content = ""
             buffer = ""
-            full_response = ""
 
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].finish_reason == "error":
@@ -59,45 +50,21 @@ class CloudLLMService(BaseService):
                     continue
                     
                 token = chunk.choices[0].delta.content
-                buffer += token
-                full_response += token
+                full_content += token
                 
-                # --- HYBRID CHUNKING STRATEGY ---
-                
-                # 1. PRIORITY: Full Sentences (Regex)
-                # Look for [.!?] followed by space or end of string
-                # This handles "Dr.", "Mr." correctly if you tune the regex, 
-                # but simple [.!?] is usually fine for voice.
-                parts = re.split(r'(?<=[.!?])\s+', buffer)
-                
-                if len(parts) > 1:
-                    for sentence in parts[:-1]:
-                        if sentence.strip():
-                            await self._flush_buffer(sentence)
-                    buffer = parts[-1] # Keep the incomplete remainder
-                    continue # Skip the comma check if we just flushed a sentence
-
-                # 2. SECONDARY: Long Pause Splitting (Commas)
-                # Only split on comma if the buffer is "long enough" (> 30 chars)
-                # This prevents chopping up "No, thanks" but splits long lectures.
-                if len(buffer) > 20 and token in [",", ":", ";", "—"]:
-                    # Find the last punctuation index to be safe
-                    # (We simply flush the whole buffer because the token IS the punctuation)
-                    await self._flush_buffer(buffer)
-                    buffer = ""
+                # Use Shared Chunking Logic
+                buffer = await self._handle_streaming_token(token, buffer)
 
             # Flush leftovers
             if buffer.strip():
                 await self._flush_buffer(buffer)
 
-            self.messages.append({"role": "assistant", "content": full_response})
+            # Update Memory
+            self.messages.append({"role": "assistant", "content": full_content})
+            
+            # FUTURE: Add tool execution here if Cloud needs it
+            return False
 
         except Exception as e:
             self.logger.error(f"LLM Error: {e}")
-
-    async def _flush_buffer(self, text: str):
-        # Clean up newlines that might be stuck to the text
-        clean_text = text.strip().replace("*", "").replace("\n", " ")
-        if len(clean_text) > 1:
-            self.logger.info(f"Thinking (Cloud): {clean_text}")
-            await self.output_queue.put(clean_text)
+            return False

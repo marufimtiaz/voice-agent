@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # Paths
     KOKORO_MODEL_PATH: str = "models/kokoro/kokoro-v1.0.onnx"
     KOKORO_VOICES_PATH: str = "models/kokoro/voices-v1.0.bin"
+    
+    # DB
+    DATABASE_URL: str = "sqlite+aiosqlite:///hospital.db"
+    SEED_DB: bool = True
 
     class Config:
         env_file = ".env"
