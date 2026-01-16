@@ -1,11 +1,13 @@
 import asyncio
 import time
-from typing import List
+from typing import List, Dict, Any, cast
 from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
 from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
+from voice_agent.services.prompts import DEFAULT_SYSTEM_PROMPT
+from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA, AppointmentToolkit
 
 class CloudLLMService(BaseLLMService):
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
@@ -23,7 +25,7 @@ class CloudLLMService(BaseLLMService):
             default_headers=headers
         )
         
-        self.set_system_prompt("You are a helpful voice assistant. Keep answers concise.")
+        self.set_system_prompt(DEFAULT_SYSTEM_PROMPT)
 
     def _adapt_messages_for_model(self) -> List[ChatCompletionMessageParam]:
         """Adapt system messages for providers/models that don't support system/developer instructions."""
@@ -49,37 +51,83 @@ class CloudLLMService(BaseLLMService):
             stream = await self.client.chat.completions.create(
                 model=settings.OPENROUTER_MODEL,
                 messages=strict_messages,
+                tools=cast(List[ChatCompletionToolParam], APPOINTMENT_TOOLS_SCHEMA),
                 stream=True,
                 extra_body={"include_usage": False}
             )
             
             full_content = ""
             buffer = ""
+            tool_calls_by_id: Dict[str, Dict[str, Any]] = {}
 
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].finish_reason == "error":
                     self.logger.error("OpenRouter Stream Error.")
                     break
                 
-                if not chunk.choices or not chunk.choices[0].delta.content:
+                if not chunk.choices:
                     continue
-                    
-                token = chunk.choices[0].delta.content
-                full_content += token
-                
-                # Use Shared Chunking Logic
-                buffer = await self._handle_streaming_token(token, buffer)
+
+                delta = chunk.choices[0].delta
+
+                if delta.tool_calls:
+                    for tc in delta.tool_calls:
+                        call_id = tc.id or ""
+                        existing = tool_calls_by_id.get(call_id)
+                        if not existing:
+                            existing = {
+                                "id": call_id,
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""}
+                            }
+                            tool_calls_by_id[call_id] = existing
+
+                        if tc.function and tc.function.name:
+                            existing["function"]["name"] = tc.function.name
+                        if tc.function and tc.function.arguments:
+                            existing["function"]["arguments"] += tc.function.arguments
+
+                if delta.content:
+                    token = delta.content
+                    full_content += token
+
+                    # Use Shared Chunking Logic
+                    buffer = await self._handle_streaming_token(token, buffer)
 
             # Flush leftovers
             if buffer.strip():
                 await self._flush_buffer(buffer)
 
             # Update Memory
-            self.messages.append({"role": "assistant", "content": full_content})
+            final_message: Dict[str, Any] = {"role": "assistant", "content": full_content}
+            tool_calls = list(tool_calls_by_id.values())
+            if tool_calls:
+                final_message["tool_calls"] = tool_calls
+            self.messages.append(final_message)
             duration_ms = (time.perf_counter() - start_time) * 1000
             self.logger.info(f"LLM Output ({duration_ms:.1f} ms, {len(full_content)} chars)")
-            
-            # FUTURE: Add tool execution here if Cloud needs it
+
+            # Execute tools if requested
+            if tool_calls:
+                self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
+                if not full_content.strip():
+                    await self.output_queue.put("Let me check that for you.")
+
+                for tool in tool_calls:
+                    func_name = tool["function"]["name"]
+                    args = tool["function"]["arguments"]
+
+                    self.logger.info(f"Tool Call: {func_name}")
+                    result_json = await AppointmentToolkit.execute_tool(func_name, args)
+
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool.get("id", ""),
+                        "content": result_json
+                    })
+
+                return True
+
             return False
 
         except Exception as e:

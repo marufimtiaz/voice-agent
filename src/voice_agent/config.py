@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     IO_MODE: str = "WEBSOCKET"    # "DEVICE" (Mic/Speaker) or "WEBSOCKET" (Phone/Twilio)
 
     OPENROUTER_API_KEY: str = "" # Default to empty string
-    OPENROUTER_MODEL: str = "google/gemma-3n-e2b-it:free"
+    OPENROUTER_MODEL: str = "arcee-ai/trinity-mini:free"
 
     # Audio Settings
     SAMPLE_RATE: int = 16000  # 16kHz is standard for Whisper/VAD

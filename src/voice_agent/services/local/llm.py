@@ -6,18 +6,13 @@ import json
 from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
 from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA, AppointmentToolkit
+from voice_agent.services.prompts import RECEPTIONIST_SYSTEM_PROMPT
 
 class LocalLLMService(BaseLLMService):
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
         super().__init__(name="LLM-Local", input_queue=input_queue, output_queue=output_queue)
         
-        self.set_system_prompt(
-            "You are a Hospital Receptionist. "
-            "Your Job: Check availability and book appointments using the provided tools. "
-            "Security Rule: You MUST check the database explicitly. Do not guess. "
-            "Keep answers concise and conversational (spoken English). "
-            "Avoid lists or markdown formatting."
-        )
+        self.set_system_prompt(RECEPTIONIST_SYSTEM_PROMPT)
 
     async def _generate_step(self) -> bool:
         try:
