@@ -13,16 +13,16 @@ class CloudLLMService(BaseLLMService):
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
         super().__init__(name="LLM-Cloud", input_queue=input_queue, output_queue=output_queue)
         
-        # ... client setup ...
-        headers = {
-            "HTTP-Referer": "https://github.com/your-username/voice-agent",
-            "X-Title": "Local Voice Agent"
-        }
+        # # ... client setup ...
+        # headers = {
+        #     "HTTP-Referer": "https://github.com/your-username/voice-agent",
+        #     "X-Title": "Local Voice Agent"
+        # }
         
         self.client = AsyncOpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=settings.OPENROUTER_API_KEY,
-            default_headers=headers
+            # default_headers=headers
         )
         
         self.set_system_prompt(DEFAULT_SYSTEM_PROMPT)
@@ -72,7 +72,7 @@ class CloudLLMService(BaseLLMService):
 
                 if delta.tool_calls:
                     for tc in delta.tool_calls:
-                        call_id = tc.id or ""
+                        call_id = tc.id or f"idx_{getattr(tc, 'index', 0)}"
                         existing = tool_calls_by_id.get(call_id)
                         if not existing:
                             existing = {
@@ -128,6 +128,14 @@ class CloudLLMService(BaseLLMService):
 
                 return True
 
+            if not full_content.strip():
+                tool_context = self._get_last_tool_context()
+                if tool_context:
+                    tool_name, tool_result = tool_context
+                    fallback_text = self._fallback_response_from_tool(tool_name, tool_result)
+                    if fallback_text:
+                        self.messages[-1]["content"] = fallback_text
+                        await self.output_queue.put(fallback_text)
             return False
 
         except Exception as e:

@@ -1,8 +1,12 @@
+from pathlib import Path
 from pydantic_settings import BaseSettings
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_DB_PATH = BASE_DIR / "hospital.db"
 
 class Settings(BaseSettings):
 
-    MODE: str = "CLOUD"           # "LOCAL" or "CLOUD" (Brain)
+    MODE: str = "LOCAL"           # "LOCAL" or "CLOUD" (Brain)
     IO_MODE: str = "WEBSOCKET"    # "DEVICE" (Mic/Speaker) or "WEBSOCKET" (Phone/Twilio)
 
     OPENROUTER_API_KEY: str = "" # Default to empty string
@@ -24,7 +28,7 @@ class Settings(BaseSettings):
     KOKORO_VOICES_PATH: str = "models/kokoro/voices-v1.0.bin"
     
     # DB
-    DATABASE_URL: str = "sqlite+aiosqlite:///hospital.db"
+    DATABASE_URL: str = f"sqlite+aiosqlite:///{DEFAULT_DB_PATH.as_posix()}"
     SEED_DB: bool = True
 
     class Config:

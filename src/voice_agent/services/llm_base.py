@@ -1,6 +1,7 @@
 import asyncio
+import json
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Tuple
 from voice_agent.services.base import BaseService
 
 class BaseLLMService(BaseService):
@@ -114,3 +115,120 @@ class BaseLLMService(BaseService):
     def _is_mid_sentence_pause(self, token: str, buffer: str) -> bool:
         """Check for mid-sentence pauses with sufficient context."""
         return token in {",", ":", ";"} and len(buffer) > 20
+
+    def _get_last_tool_context(self) -> Optional[Tuple[str, str]]:
+        last_tool_message: Optional[Dict[str, Any]] = None
+        for msg in reversed(self.messages):
+            if msg.get("role") == "tool":
+                last_tool_message = msg
+                break
+
+        if not last_tool_message:
+            return None
+
+        tool_call_id = last_tool_message.get("tool_call_id", "")
+        tool_name: Optional[str] = None
+        for msg in reversed(self.messages):
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                for tc in msg["tool_calls"]:
+                    if tool_call_id and tc.get("id") != tool_call_id:
+                        continue
+                    tool_name = tc.get("function", {}).get("name")
+                    break
+            if tool_name:
+                break
+
+        if not tool_name:
+            return None
+
+        content = last_tool_message.get("content", "")
+        return tool_name, content
+
+    def _format_time(self, value: str) -> str:
+        try:
+            if "T" in value:
+                return value
+            parts = value.split(":")
+            hour = int(parts[0])
+            minute = int(parts[1]) if len(parts) > 1 else 0
+            am_pm = "AM" if hour < 12 else "PM"
+            hour = hour % 12 or 12
+            if minute == 0:
+                return f"{hour} {am_pm}"
+            return f"{hour}:{minute:02d} {am_pm}"
+        except Exception:
+            return value
+
+    def _fallback_response_from_tool(self, tool_name: str, tool_result: str) -> Optional[str]:
+        try:
+            data = json.loads(tool_result)
+        except json.JSONDecodeError:
+            return None
+
+        status = data.get("status")
+        message = data.get("message")
+
+        if isinstance(message, str) and message:
+            return message
+
+        if tool_name == "list_doctors":
+            doctors = data.get("doctors")
+            if not doctors:
+                return "I don't see any doctors available right now."
+            names = [f"{d.get('name')} ({d.get('specialization')})" for d in doctors if d.get("name")]
+            if not names:
+                return "I found doctors, but I couldn't read their details."
+            return "We currently have " + ", ".join(names) + "."
+
+        if tool_name == "check_availability":
+            if status == "available":
+                return "That time is available."
+            if status == "busy":
+                return data.get("message", "That time is not available.")
+            return "I couldn't confirm availability for that time."
+
+        if tool_name == "book_appointment":
+            if status == "confirmed":
+                return "Your appointment is confirmed."
+            if status == "failed":
+                return data.get("reason", "That appointment couldn't be booked.")
+            return "I couldn't book the appointment."
+
+        if tool_name == "list_appointments":
+            appointments = data.get("appointments")
+            if not appointments:
+                return "There are no appointments for that date."
+            times = [self._format_time(a.get("start_time")) for a in appointments if a.get("start_time")]
+            if not times:
+                return "I found appointments, but I couldn't read the times."
+            return "I have appointments at " + ", ".join(times[:5]) + "."
+
+        if tool_name == "get_doctor_schedule":
+            schedule = data.get("schedule")
+            if not schedule:
+                return "I couldn't find a schedule for that doctor."
+            day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            parts: List[str] = []
+            for s in schedule:
+                day = s.get("day_of_week")
+                start = s.get("start_time")
+                end = s.get("end_time")
+                if isinstance(day, int) and 0 <= day <= 6 and start and end:
+                    parts.append(f"{day_names[day]} {self._format_time(start)} to {self._format_time(end)}")
+            if not parts:
+                return "I couldn't read the schedule details."
+            return "They are in on " + ", ".join(parts) + "."
+
+        if tool_name == "cancel_appointment":
+            if status == "cancelled":
+                return "Your appointment has been cancelled."
+            return "I couldn't cancel that appointment."
+
+        if tool_name == "reschedule_appointment":
+            if status == "rescheduled":
+                return "Your appointment has been rescheduled."
+            if status == "failed":
+                return data.get("reason", "That appointment couldn't be rescheduled.")
+            return "I couldn't reschedule that appointment."
+
+        return None

@@ -2,6 +2,7 @@ import asyncio
 import time
 import ollama
 import json
+from typing import Dict, Any
 
 from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
@@ -32,14 +33,34 @@ class LocalLLMService(BaseLLMService):
             
             full_content = ""
             buffer = ""
-            tool_calls = []
+            tool_calls_by_id: Dict[str, Dict[str, Any]] = {}
             
             # 2. PROCESS STREAM
             for chunk in stream:
                 # A. Accumulate Tools
                 if chunk['message'].get('tool_calls'):
-                    for tc in chunk['message']['tool_calls']:
-                        tool_calls.append(tc)
+                    for index, tc in enumerate(chunk['message']['tool_calls']):
+                        call_id = tc.get("id") or f"idx_{index}"
+                        existing = tool_calls_by_id.get(call_id)
+                        if not existing:
+                            existing = {
+                                "id": call_id,
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""}
+                            }
+                            tool_calls_by_id[call_id] = existing
+
+                        func = tc.get("function") or {}
+                        if func.get("name"):
+                            existing["function"]["name"] = func.get("name")
+                        if func.get("arguments"):
+                            existing_args = existing["function"]["arguments"]
+                            if isinstance(existing_args, dict):
+                                existing["function"]["arguments"].update(func.get("arguments"))
+                            elif isinstance(func.get("arguments"), dict):
+                                existing["function"]["arguments"] = func.get("arguments")
+                            else:
+                                existing["function"]["arguments"] += func.get("arguments")
                 
                 # B. Accumulate & Stream Content
                 token = chunk['message'].get('content', '')
@@ -57,6 +78,7 @@ class LocalLLMService(BaseLLMService):
                 "role": "assistant",
                 "content": full_content
             }
+            tool_calls = list(tool_calls_by_id.values())
             if tool_calls:
                 final_message["tool_calls"] = tool_calls
             
@@ -69,20 +91,41 @@ class LocalLLMService(BaseLLMService):
                 self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
                 if not full_content.strip():
                      await self.output_queue.put("Let me check that for you.")
-                
+
                 for tool in tool_calls:
-                    func_name = tool['function']['name']
-                    args = tool['function']['arguments']
-                    
+                    func_name = tool["function"]["name"]
+                    args = tool["function"]["arguments"]
+
                     self.logger.info(f"Tool Call: {func_name}")
                     result_json = await AppointmentToolkit.execute_tool(func_name, args)
-                    
+
                     self.messages.append({
                         "role": "tool",
+                        "name": func_name,
+                        "tool_call_id": tool.get("id", ""),
                         "content": result_json
                     })
-                
+
+                if not full_content.strip():
+                    tool_context = self._get_last_tool_context()
+                    if tool_context:
+                        tool_name, tool_result = tool_context
+                        fallback_text = self._fallback_response_from_tool(tool_name, tool_result)
+                        if fallback_text:
+                            self.messages[-1]["content"] = fallback_text
+                            await self.output_queue.put(fallback_text)
+                            return False
+
                 return True # Loop again!
+
+            if not full_content.strip():
+                tool_context = self._get_last_tool_context()
+                if tool_context:
+                    tool_name, tool_result = tool_context
+                    fallback_text = self._fallback_response_from_tool(tool_name, tool_result)
+                    if fallback_text:
+                        self.messages[-1]["content"] = fallback_text
+                        await self.output_queue.put(fallback_text)
 
             return False
 
