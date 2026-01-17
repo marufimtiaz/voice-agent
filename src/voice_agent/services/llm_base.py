@@ -129,7 +129,7 @@ class BaseLLMService(BaseService):
         """Check for mid-sentence pauses with sufficient context."""
         return token in {",", ":", ";"} and len(buffer) > 20
 
-    def _get_last_tool_context(self) -> Optional[Tuple[str, str]]:
+    def _get_last_tool_context(self) -> Optional[Tuple[str, str, Dict[str, Any]]]:
         last_tool_message: Optional[Dict[str, Any]] = None
         for msg in reversed(self.messages):
             if msg.get("role") == "tool":
@@ -141,12 +141,21 @@ class BaseLLMService(BaseService):
 
         tool_call_id = last_tool_message.get("tool_call_id", "")
         tool_name: Optional[str] = None
+        tool_args: Dict[str, Any] = {}
         for msg in reversed(self.messages):
             if msg.get("role") == "assistant" and msg.get("tool_calls"):
                 for tc in msg["tool_calls"]:
                     if tool_call_id and tc.get("id") != tool_call_id:
                         continue
                     tool_name = tc.get("function", {}).get("name")
+                    args_raw = tc.get("function", {}).get("arguments", {})
+                    if isinstance(args_raw, str):
+                        try:
+                            tool_args = json.loads(args_raw)
+                        except json.JSONDecodeError:
+                            tool_args = {}
+                    elif isinstance(args_raw, dict):
+                        tool_args = args_raw
                     break
             if tool_name:
                 break
@@ -155,7 +164,7 @@ class BaseLLMService(BaseService):
             return None
 
         content = last_tool_message.get("content", "")
-        return tool_name, content
+        return tool_name, content, tool_args
 
     def _format_time(self, value: str) -> str:
         try:
@@ -172,7 +181,7 @@ class BaseLLMService(BaseService):
         except Exception:
             return value
 
-    def _fallback_response_from_tool(self, tool_name: str, tool_result: str) -> Optional[str]:
+    def _fallback_response_from_tool(self, tool_name: str, tool_result: str, tool_args: Dict[str, Any]) -> Optional[str]:
         try:
             data = json.loads(tool_result)
         except json.JSONDecodeError:
@@ -181,9 +190,16 @@ class BaseLLMService(BaseService):
         status = data.get("status")
         message = data.get("message")
 
-        if isinstance(message, str) and message:
+        # Extract common arguments
+        doctor_name = tool_args.get("doctor_name", "")
+
+        if isinstance(message, str) and message and tool_name == "check_availability":
+            # Enhance check_availability message with doctor name
+            if doctor_name and "Doctor" in message and doctor_name not in message:
+                message = message.replace("Doctor", doctor_name)
             return message
 
+        # Handle tool-specific responses first (before generic message handling)
         if tool_name == "list_doctors":
             doctors = data.get("doctors")
             if not doctors:
@@ -193,11 +209,21 @@ class BaseLLMService(BaseService):
                 return "I found doctors, but I couldn't read their details."
             return "We currently have " + ", ".join(names) + "."
 
+        # Generic message handling for other tools
+        if isinstance(message, str) and message:
+            return message
+
         if tool_name == "check_availability":
             if status == "available":
-                return "That time is available."
+                response = "That time is available"
+                if doctor_name:
+                    response = f"{doctor_name} is available at that time"
+                return response + "."
             if status == "busy":
-                return data.get("message", "That time is not available.")
+                msg = data.get("message", "That time is not available")
+                if doctor_name and "Doctor" in msg:
+                    msg = msg.replace("Doctor", doctor_name)
+                return msg + "."
             return "I couldn't confirm availability for that time."
 
         if tool_name == "book_appointment":

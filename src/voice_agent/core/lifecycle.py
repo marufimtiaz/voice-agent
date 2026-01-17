@@ -31,7 +31,7 @@ class ServiceManager:
             await seed_doctors()
         
         # Reset Queues
-        queues.clear_audio_output()
+        queues.clear_all_queues()
         queues.interrupt_signal.clear()
         
         # UI Callbacks (optional, can be disabled)

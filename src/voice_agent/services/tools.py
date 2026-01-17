@@ -264,16 +264,21 @@ class AppointmentToolkit:
         """List all doctors."""
         logger.info("Listing all doctors")
         try:
+            logger.debug("Getting database session...")
             async for session in get_session():
+                logger.debug("Database session obtained")
                 statement = select(Doctor)
+                logger.debug("Executing query...")
                 result = await session.execute(statement)
                 doctors = result.scalars().all()
                 
+                logger.debug(f"Found {len(doctors)} doctors in database")
                 doctor_list = [{"name": d.name, "specialization": d.specialization} for d in doctors]
                 return json.dumps({"status": "success", "doctors": doctor_list})
+            logger.warning("Database session loop ended without returning")
             return json.dumps({"status": "error", "message": "Database session failed."})
         except Exception as e:
-            logger.error(f"DB Error: {e}")
+            logger.error(f"DB Error in list_doctors: {e}", exc_info=True)
             return json.dumps({"status": "error", "message": "System error listing doctors."})
 
     @staticmethod
@@ -501,7 +506,10 @@ class AppointmentToolkit:
             specialization = args_dict.get("specialization")
             if specialization is not None and not isinstance(specialization, str):
                 return json.dumps({"error": "Invalid arguments for list_doctors"})
-            return await AppointmentToolkit.list_doctors_by_specialization(specialization)
+            if specialization:
+                return await AppointmentToolkit.list_doctors_by_specialization(specialization)
+            else:
+                return await AppointmentToolkit.list_doctors()
 
         elif tool_name == "get_doctor_schedule":
             d_name = args_dict.get("doctor_name")

@@ -141,11 +141,11 @@ class CloudLLMService(BaseLLMService):
             if not full_content.strip():
                 tool_context = self._get_last_tool_context()
                 if tool_context:
-                    tool_name, tool_result = tool_context
-                    fallback_text = self._fallback_response_from_tool(tool_name, tool_result)
+                    tool_name, tool_result, tool_args = tool_context
+                    fallback_text = self._fallback_response_from_tool(tool_name, tool_result, tool_args)
                     if fallback_text:
                         self.messages[-1]["content"] = fallback_text
-                        await self.output_queue.put(fallback_text)
+                        await self._send_response(fallback_text)
             return False
 
         except Exception as e:

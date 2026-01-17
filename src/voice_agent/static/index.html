@@ -553,12 +553,18 @@
     }
 
     // --- CHAT INTERFACE ---
-    document.getElementById('mainContainer').onclick = (e) => {
-        if (e.target === document.getElementById('mainContainer') || 
-            e.currentTarget === document.getElementById('mainContainer')) {
+    document.getElementById('mainContainer').addEventListener('click', (e) => {
+        // Only open chat if clicking in the top-right area (where the icon is)
+        const container = document.getElementById('mainContainer');
+        const rect = container.getBoundingClientRect();
+        const clickX = e.clientX - rect.left;
+        const clickY = e.clientY - rect.top;
+        
+        // Check if click is in top-right 50x50px area (where icon is)
+        if (clickX > rect.width - 50 && clickY < 50) {
             toggleChat();
         }
-    };
+    });
 
     function toggleChat() {
         const chatContainer = document.getElementById('chatContainer');

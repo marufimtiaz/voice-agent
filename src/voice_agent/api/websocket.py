@@ -69,8 +69,8 @@ class ConnectionManager:
                     await self.llm_task
                 except asyncio.CancelledError: pass
 
-            # 3. Purge Stale Audio
-            queues.clear_audio_output()
+            # 3. Purge Stale Audio & Data
+            queues.clear_all_queues()
             queues.interrupt_signal.clear()
             queues.is_agent_speaking = False
 
@@ -96,7 +96,7 @@ class ConnectionManager:
                 if self.active_socket == websocket:
                     if self.sender_task: self.sender_task.cancel()
                     self.active_socket = None
-                    queues.clear_audio_output()
+                    queues.clear_all_queues()
 
     async def _process_incoming_message(self, message: str):
         data = json.loads(message)
@@ -227,4 +227,4 @@ class ConnectionManager:
                     pass
                 self.active_socket = None
 
-            queues.clear_audio_output()
+            queues.clear_all_queues()

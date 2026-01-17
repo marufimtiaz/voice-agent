@@ -43,4 +43,15 @@ class QueueManager:
             except asyncio.QueueEmpty:
                 break
 
+    def clear_all_queues(self):
+        """Clear all queues to reset the pipeline."""
+        for queue in [self.audio_input, self.transcribe, self.llm_input, 
+                     self.tts_input, self.audio_output, self.stt_output, self.llm_output]:
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                    queue.task_done()
+                except asyncio.QueueEmpty:
+                    break
+
 queues = QueueManager()
