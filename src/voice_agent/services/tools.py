@@ -90,6 +90,21 @@ APPOINTMENT_TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "list_available_doctors",
+            "description": "List doctors available on a given date (defaults to today). Optionally filter by specialization.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "ISO date (YYYY-MM-DD), defaults to today"},
+                    "specialization": {"type": "string", "description": "Optional specialization filter"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "cancel_appointment",
             "description": "Cancel an appointment by doctor, time, and patient name.",
             "parameters": {
@@ -137,6 +152,35 @@ class AppointmentToolkit:
             return date.fromisoformat(value)
         except ValueError:
             return None
+
+    @staticmethod
+    def _date_for_availability(date_str: Optional[str]) -> date:
+        parsed = AppointmentToolkit._parse_date(date_str) if date_str else None
+        return parsed or datetime.now().date()
+
+    @staticmethod
+    def _availability_for_date(schedule_rows: List[DoctorSchedule], exceptions: List[DoctorException], target_date: date) -> Optional[Dict[str, str]]:
+        """Return availability window for the date, or None if unavailable."""
+        # Exceptions take precedence
+        for ex in exceptions:
+            if ex.date == target_date:
+                if ex.is_unavailable:
+                    return None
+                if ex.start_time and ex.end_time:
+                    return {
+                        "start_time": ex.start_time.isoformat(),
+                        "end_time": ex.end_time.isoformat(),
+                    }
+                return None
+
+        dow = target_date.weekday()
+        for s in schedule_rows:
+            if s.day_of_week == dow:
+                return {
+                    "start_time": s.start_time.isoformat(),
+                    "end_time": s.end_time.isoformat(),
+                }
+        return None
 
     @staticmethod
     async def _find_doctor(session, doctor_name: str) -> Optional[Doctor]:
@@ -334,6 +378,56 @@ class AppointmentToolkit:
             return json.dumps({"status": "error", "message": "System error retrieving schedule."})
 
     @staticmethod
+    async def list_available_doctors(date: Optional[str] = None, specialization: Optional[str] = None) -> str:
+        target_date = AppointmentToolkit._date_for_availability(date)
+        logger.info(f"Listing available doctors for {target_date.isoformat()} specialization={specialization or 'any'}")
+        try:
+            async for session in get_session():
+                stmt = select(Doctor)
+                if specialization:
+                    stmt = stmt.where(Doctor.specialization == specialization)
+                result = await session.execute(stmt)
+                doctors = result.scalars().all()
+
+                available: List[Dict[str, Any]] = []
+                unavailable: List[Dict[str, Any]] = []
+
+                for doctor in doctors:
+                    sched_stmt = select(DoctorSchedule).where(DoctorSchedule.doctor_id == doctor.id)
+                    sched_result = await session.execute(sched_stmt)
+                    schedules = sched_result.scalars().all()
+
+                    ex_stmt = select(DoctorException).where(
+                        DoctorException.doctor_id == doctor.id,
+                        DoctorException.date == target_date
+                    )
+                    ex_result = await session.execute(ex_stmt)
+                    exceptions = ex_result.scalars().all()
+
+                    window = AppointmentToolkit._availability_for_date(schedules, exceptions, target_date)
+                    payload = {
+                        "name": doctor.name,
+                        "specialization": doctor.specialization,
+                    }
+                    if window:
+                        payload.update(window)
+                        available.append(payload)
+                    else:
+                        unavailable.append(payload)
+
+                return json.dumps({
+                    "status": "success",
+                    "date": target_date.isoformat(),
+                    "available": available,
+                    "unavailable": unavailable,
+                })
+
+            return json.dumps({"status": "error", "message": "Database session failed."})
+        except Exception as e:
+            logger.error(f"DB Error in list_available_doctors: {e}", exc_info=True)
+            return json.dumps({"status": "error", "message": "System error listing available doctors."})
+
+    @staticmethod
     async def list_appointments(doctor_name: str, date_str: str, status: Optional[str]) -> str:
         logger.info(f"Listing appointments: {doctor_name} on {date_str}")
         target_date = AppointmentToolkit._parse_date(date_str)
@@ -510,6 +604,15 @@ class AppointmentToolkit:
                 return await AppointmentToolkit.list_doctors_by_specialization(specialization)
             else:
                 return await AppointmentToolkit.list_doctors()
+
+        elif tool_name == "list_available_doctors":
+            date_str = args_dict.get("date")
+            specialization = args_dict.get("specialization")
+            if date_str is not None and not isinstance(date_str, str):
+                return json.dumps({"error": "Invalid arguments for list_available_doctors"})
+            if specialization is not None and not isinstance(specialization, str):
+                return json.dumps({"error": "Invalid arguments for list_available_doctors"})
+            return await AppointmentToolkit.list_available_doctors(date=date_str, specialization=specialization)
 
         elif tool_name == "get_doctor_schedule":
             d_name = args_dict.get("doctor_name")

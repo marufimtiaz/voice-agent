@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple, Callable, Awaitable
 from voice_agent.services.base import BaseService
 
@@ -181,6 +181,61 @@ class BaseLLMService(BaseService):
         except Exception:
             return value
 
+    def _availability_for_schedule(
+        self,
+        schedule: List[Dict[str, Any]],
+        exceptions: List[Dict[str, Any]],
+        target_date: date,
+    ) -> Tuple[bool, Optional[str], Optional[str]]:
+        """Return availability (is_available, start_time, end_time) for a specific date."""
+        # Check date-specific exceptions first
+        for ex in exceptions:
+            if ex.get("date") == target_date.isoformat():
+                if ex.get("is_unavailable"):
+                    return False, None, None
+                start = ex.get("start_time")
+                end = ex.get("end_time")
+                if start and end:
+                    return True, start, end
+                return False, None, None
+
+        # Fallback to weekly schedule
+        dow = target_date.weekday()  # Monday=0
+        for s in schedule:
+            if s.get("day_of_week") == dow:
+                start = s.get("start_time")
+                end = s.get("end_time")
+                if start and end:
+                    return True, start, end
+                return False, None, None
+
+        return False, None, None
+
+    def _format_date_label(self, iso_date: Optional[str]) -> str:
+        if not iso_date:
+            return "on that date"
+        try:
+            dt = date.fromisoformat(iso_date)
+        except Exception:
+            return f"on {iso_date}"
+
+        today = datetime.now().date()
+        if dt == today:
+            return "today"
+        if dt == today + timedelta(days=1):
+            return "tomorrow"
+
+        year_suffix = f", {dt.year}" if dt.year != today.year else ""
+        return f"on {dt.strftime('%A')} {dt.strftime('%B')} {dt.day}{year_suffix}"
+
+    def _parse_iso_date(self, value: Optional[str]) -> Optional[date]:
+        if not value:
+            return None
+        try:
+            return date.fromisoformat(value)
+        except Exception:
+            return None
+
     def _fallback_response_from_tool(self, tool_name: str, tool_result: str, tool_args: Dict[str, Any]) -> Optional[str]:
         try:
             data = json.loads(tool_result)
@@ -208,6 +263,29 @@ class BaseLLMService(BaseService):
             if not names:
                 return "I found doctors, but I couldn't read their details."
             return "We currently have " + ", ".join(names) + "."
+
+        if tool_name == "list_available_doctors":
+            available = data.get("available") or []
+            unavailable = data.get("unavailable") or []
+            target_date = data.get("date")
+            date_label = self._format_date_label(target_date)
+
+            if available:
+                slots = [
+                    f"{d.get('name')} ({d.get('specialization')}) from {self._format_time(d.get('start_time', ''))} to {self._format_time(d.get('end_time', ''))}"
+                    for d in available
+                    if d.get("name") and d.get("start_time") and d.get("end_time")
+                ]
+                if slots:
+                    return f"Available {date_label}: " + "; ".join(slots) + "."
+                names_only = [d.get("name") for d in available if d.get("name")]
+                return f"Available {date_label}: " + ", ".join(names_only) + "."
+
+            if unavailable and not available:
+                names = [d.get("name") for d in unavailable if d.get("name")]
+                if names:
+                    return f"No one is available {date_label}."
+            return f"I couldn't determine availability {date_label}."
 
         # Generic message handling for other tools
         if isinstance(message, str) and message:
@@ -243,20 +321,35 @@ class BaseLLMService(BaseService):
             return "I have appointments at " + ", ".join(times[:5]) + "."
 
         if tool_name == "get_doctor_schedule":
-            schedule = data.get("schedule")
+            schedule = data.get("schedule") or []
+            exceptions = data.get("exceptions") or []
             if not schedule:
-                return "I couldn't find a schedule for that doctor."
+                who = doctor_name or "that doctor"
+                return f"I couldn't find a schedule for {who}."
+
+            # Availability for requested date (or today) + next availability
+            today = datetime.now().date()
+            target_date = self._parse_iso_date(tool_args.get("date")) or today
+            label = "today" if target_date == today else target_date.strftime("on %A")
+
+            is_avail, start, end = self._availability_for_schedule(schedule, exceptions, target_date)
             day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-            parts: List[str] = []
-            for s in schedule:
-                day = s.get("day_of_week")
-                start = s.get("start_time")
-                end = s.get("end_time")
-                if isinstance(day, int) and 0 <= day <= 6 and start and end:
-                    parts.append(f"{day_names[day]} {self._format_time(start)} to {self._format_time(end)}")
-            if not parts:
-                return "I couldn't read the schedule details."
-            return "They are in on " + ", ".join(parts) + "."
+
+            if is_avail and start and end:
+                return f"{doctor_name or 'The doctor'} is available {label} from {self._format_time(start)} to {self._format_time(end)}."
+
+            # Find next availability within 7 days
+            next_msg = ""
+            for i in range(1, 8):
+                dt = target_date + timedelta(days=i)
+                avail, s2, e2 = self._availability_for_schedule(schedule, exceptions, dt)
+                if avail and s2 and e2:
+                    next_msg = f" Next availability is {day_names[dt.weekday()]} from {self._format_time(s2)} to {self._format_time(e2)}."
+                    break
+
+            if is_avail:
+                return f"{doctor_name or 'The doctor'} is available {label}." + next_msg
+            return f"{doctor_name or 'The doctor'} is not available {label}." + next_msg
 
         if tool_name == "cancel_appointment":
             if status == "cancelled":
