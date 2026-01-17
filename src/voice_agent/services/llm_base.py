@@ -1,14 +1,21 @@
 import asyncio
 import json
 from datetime import datetime
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Callable, Awaitable
 from voice_agent.services.base import BaseService
 
 class BaseLLMService(BaseService):
-    def __init__(self, name: str, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
+    def __init__(
+        self, 
+        name: str, 
+        input_queue: asyncio.Queue, 
+        output_queue: asyncio.Queue,
+        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None
+    ):
         super().__init__(name=name)
         self.input_queue = input_queue
         self.output_queue = output_queue
+        self.ui_callback = ui_callback
         self.messages: List[Dict[str, Any]] = []
         self._system_prompt_template: str = ""
 
@@ -72,7 +79,13 @@ class BaseLLMService(BaseService):
         clean_text = self._clean_text(text)
         if self._is_valid_output(clean_text):
             self.logger.warning(f"Speaking: {clean_text}")
-            await self.output_queue.put(clean_text)
+            await self._send_response(clean_text)
+
+    async def _send_response(self, text: str) -> None:
+        """Send response to both TTS and UI queues."""
+        await self.output_queue.put(text)
+        if self.ui_callback:
+            await self.ui_callback(text)
 
     def _clean_text(self, text: str) -> str:
         """Remove unwanted characters from text."""

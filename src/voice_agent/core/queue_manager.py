@@ -24,6 +24,12 @@ class QueueManager:
     # 5. Raw Audio from TTS -> Speakers
     audio_output: asyncio.Queue = field(default_factory=asyncio.Queue)
 
+    # 6. STT results for UI
+    stt_output: asyncio.Queue = field(default_factory=asyncio.Queue)
+    
+    # 7. LLM responses for UI
+    llm_output: asyncio.Queue = field(default_factory=asyncio.Queue)
+
     is_agent_speaking: bool = False
 
     interrupt_signal: asyncio.Event = field(default_factory=asyncio.Event)

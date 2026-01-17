@@ -1,6 +1,6 @@
 import asyncio
 import time
-from typing import List, Dict, Any, cast
+from typing import List, Dict, Any, cast, Optional, Callable, Awaitable
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
@@ -10,8 +10,18 @@ from voice_agent.services.prompts import DEFAULT_SYSTEM_PROMPT
 from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA, AppointmentToolkit
 
 class CloudLLMService(BaseLLMService):
-    def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
-        super().__init__(name="LLM-Cloud", input_queue=input_queue, output_queue=output_queue)
+    def __init__(
+        self, 
+        input_queue: asyncio.Queue, 
+        output_queue: asyncio.Queue,
+        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None
+    ):
+        super().__init__(
+            name="LLM-Cloud", 
+            input_queue=input_queue, 
+            output_queue=output_queue,
+            ui_callback=ui_callback
+        )
         
         # # ... client setup ...
         # headers = {

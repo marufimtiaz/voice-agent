@@ -2,6 +2,7 @@ import asyncio
 import os
 import time
 import numpy as np
+from typing import Optional, Callable, Awaitable
 from faster_whisper import WhisperModel
 
 from voice_agent.services.base import BaseService
@@ -9,10 +10,16 @@ from voice_agent.config import settings
 from voice_agent.core.queue_manager import AudioChunk
 
 class STTService(BaseService):
-    def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
+    def __init__(
+        self, 
+        input_queue: asyncio.Queue, 
+        output_queue: asyncio.Queue,
+        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None
+    ):
         super().__init__(name="STT")
         self.input_queue = input_queue
         self.output_queue = output_queue
+        self.ui_callback = ui_callback
         
         # --- CONFIGURATION ---
         # "tiny.en" is fastest (instant). "base.en" is smarter but slower.
@@ -53,6 +60,8 @@ class STTService(BaseService):
             if text:
                 self.logger.warning(f"STT Result ({duration_ms:.1f} ms): '{text}'")
                 await self.output_queue.put(text)
+                if self.ui_callback:
+                    await self.ui_callback(text)
             else:
                 self.logger.debug(f"STT Empty ({duration_ms:.1f} ms)")
             

@@ -2,7 +2,7 @@ import asyncio
 import time
 import ollama
 import json
-from typing import Dict, Any
+from typing import Dict, Any, Optional, Callable, Awaitable
 
 from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
@@ -10,8 +10,18 @@ from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA, AppointmentTool
 from voice_agent.services.prompts import RECEPTIONIST_SYSTEM_PROMPT
 
 class LocalLLMService(BaseLLMService):
-    def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
-        super().__init__(name="LLM-Local", input_queue=input_queue, output_queue=output_queue)
+    def __init__(
+        self, 
+        input_queue: asyncio.Queue, 
+        output_queue: asyncio.Queue,
+        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None
+    ):
+        super().__init__(
+            name="LLM-Local", 
+            input_queue=input_queue, 
+            output_queue=output_queue,
+            ui_callback=ui_callback
+        )
         
         self.set_system_prompt(RECEPTIONIST_SYSTEM_PROMPT)
 
@@ -90,7 +100,7 @@ class LocalLLMService(BaseLLMService):
             if tool_calls:
                 self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
                 if not full_content.strip():
-                     await self.output_queue.put("Let me check that for you.")
+                     await self._send_response("Let me check that for you.")
 
                 for tool in tool_calls:
                     func_name = tool["function"]["name"]
@@ -113,7 +123,8 @@ class LocalLLMService(BaseLLMService):
                         fallback_text = self._fallback_response_from_tool(tool_name, tool_result)
                         if fallback_text:
                             self.messages[-1]["content"] = fallback_text
-                            await self.output_queue.put(fallback_text)
+                            self.logger.warning(f"Speaking: {fallback_text}")
+                            await self._send_response(fallback_text)
                             return False
 
                 return True # Loop again!
@@ -125,11 +136,12 @@ class LocalLLMService(BaseLLMService):
                     fallback_text = self._fallback_response_from_tool(tool_name, tool_result)
                     if fallback_text:
                         self.messages[-1]["content"] = fallback_text
-                        await self.output_queue.put(fallback_text)
+                        self.logger.warning(f"Speaking: {fallback_text}")
+                        await self._send_response(fallback_text)
 
             return False
 
         except Exception as e:
             self.logger.error(f"LLM Error: {e}")
-            await self.output_queue.put("I'm having trouble accessing the system.")
+            await self._send_response("I'm having trouble accessing the system.")
             return False

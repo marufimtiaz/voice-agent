@@ -19,6 +19,8 @@ class ConnectionManager:
     def __init__(self):
         self.active_socket: WebSocket | None = None
         self.sender_task: asyncio.Task | None = None
+        self.stt_task: asyncio.Task | None = None
+        self.llm_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.service_manager: Optional["ServiceManager"] = None
 
@@ -54,6 +56,18 @@ class ConnectionManager:
                     await self.sender_task
                 except asyncio.CancelledError: pass
                 logger.warning("Killed zombie sender task.")
+            
+            if self.stt_task and not self.stt_task.done():
+                self.stt_task.cancel()
+                try:
+                    await self.stt_task
+                except asyncio.CancelledError: pass
+            
+            if self.llm_task and not self.llm_task.done():
+                self.llm_task.cancel()
+                try:
+                    await self.llm_task
+                except asyncio.CancelledError: pass
 
             # 3. Purge Stale Audio
             queues.clear_audio_output()
@@ -63,6 +77,8 @@ class ConnectionManager:
             # 4. Register New
             self.active_socket = websocket
             self.sender_task = asyncio.create_task(self._outbound_loop(websocket))
+            self.stt_task = asyncio.create_task(self._stt_loop(websocket))
+            self.llm_task = asyncio.create_task(self._llm_loop(websocket))
             logger.debug("Client Connected.")
 
         # --- INBOUND LOOP ---
@@ -145,6 +161,38 @@ class ConnectionManager:
             logger.error(f"Outbound Stream Error: {e}")
             queues.is_agent_speaking = False
 
+    async def _stt_loop(self, websocket: WebSocket):
+        """Send STT results to the client."""
+        try:
+            while True:
+                text: str = await queues.stt_output.get()
+                if websocket.client_state.name == "CONNECTED":
+                    await websocket.send_json({
+                        "event": "stt",
+                        "text": text
+                    })
+                queues.stt_output.task_done()
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"STT Send Error: {e}")
+
+    async def _llm_loop(self, websocket: WebSocket):
+        """Send LLM responses to the client."""
+        try:
+            while True:
+                text: str = await queues.llm_output.get()
+                if websocket.client_state.name == "CONNECTED":
+                    await websocket.send_json({
+                        "event": "llm",
+                        "text": text
+                    })
+                queues.llm_output.task_done()
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"LLM Send Error: {e}")
+
     async def shutdown(self) -> None:
         """Gracefully stop any active connection and background tasks."""
         async with self.lock:
@@ -155,6 +203,22 @@ class ConnectionManager:
                 except asyncio.CancelledError:
                     pass
                 self.sender_task = None
+            
+            if self.stt_task and not self.stt_task.done():
+                self.stt_task.cancel()
+                try:
+                    await self.stt_task
+                except asyncio.CancelledError:
+                    pass
+                self.stt_task = None
+            
+            if self.llm_task and not self.llm_task.done():
+                self.llm_task.cancel()
+                try:
+                    await self.llm_task
+                except asyncio.CancelledError:
+                    pass
+                self.llm_task = None
 
             if self.active_socket is not None:
                 try:

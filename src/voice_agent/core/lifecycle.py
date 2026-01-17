@@ -20,6 +20,7 @@ class ServiceManager:
     def __init__(self):
         self.tasks = []
         self.llm = None
+        self.ui_enabled = True  # Flag to enable/disable UI callbacks
 
     async def start_services(self):
         logger.debug(f"Starting AI Services (Mode: {settings.MODE})...")
@@ -33,17 +34,21 @@ class ServiceManager:
         queues.clear_audio_output()
         queues.interrupt_signal.clear()
         
+        # UI Callbacks (optional, can be disabled)
+        stt_ui_callback = self._make_stt_callback() if self.ui_enabled else None
+        llm_ui_callback = self._make_llm_callback() if self.ui_enabled else None
+        
         # 1. Instantiate VAD & STT
         vad = VADService(queues.audio_input, queues.transcribe)
-        stt = STTService(queues.transcribe, queues.llm_input)
+        stt = STTService(queues.transcribe, queues.llm_input, ui_callback=stt_ui_callback)
         
         # 2. Select LLM based on Config
         if settings.MODE == "LOCAL":
             logger.debug("Brain: Local (Ollama)")
-            self.llm = LocalLLMService(queues.llm_input, queues.tts_input)
+            self.llm = LocalLLMService(queues.llm_input, queues.tts_input, ui_callback=llm_ui_callback)
         else:
             logger.debug("Brain: Cloud (OpenRouter)")
-            self.llm = CloudLLMService(queues.llm_input, queues.tts_input)
+            self.llm = CloudLLMService(queues.llm_input, queues.tts_input, ui_callback=llm_ui_callback)
 
         # 3. Instantiate TTS
         tts = TTSService(queues.tts_input, queues.audio_output)
@@ -55,6 +60,18 @@ class ServiceManager:
             asyncio.create_task(self.llm.start(), name="LLM"),
             asyncio.create_task(tts.start(), name="TTS"),
         ]
+
+    def _make_stt_callback(self):
+        """Create callback for STT results to UI."""
+        async def callback(text: str):
+            await queues.stt_output.put(text)
+        return callback
+    
+    def _make_llm_callback(self):
+        """Create callback for LLM responses to UI."""
+        async def callback(text: str):
+            await queues.llm_output.put(text)
+        return callback
 
     async def reset_agent_memory(self):
         """Called when a new call starts to clear history."""
