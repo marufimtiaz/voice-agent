@@ -22,7 +22,7 @@ class ServiceManager:
         self.llm = None
 
     async def start_services(self):
-        logger.info(f"Starting AI Services (Mode: {settings.MODE})...")
+        logger.debug(f"Starting AI Services (Mode: {settings.MODE})...")
         
         # 0. Init DB
         await init_db()
@@ -39,10 +39,10 @@ class ServiceManager:
         
         # 2. Select LLM based on Config
         if settings.MODE == "LOCAL":
-            logger.info("Brain: Local (Ollama)")
+            logger.debug("Brain: Local (Ollama)")
             self.llm = LocalLLMService(queues.llm_input, queues.tts_input)
         else:
-            logger.info("Brain: Cloud (OpenRouter)")
+            logger.debug("Brain: Cloud (OpenRouter)")
             self.llm = CloudLLMService(queues.llm_input, queues.tts_input)
 
         # 3. Instantiate TTS
@@ -62,7 +62,7 @@ class ServiceManager:
             self.llm.reset_state()
 
     async def stop_services(self):
-        logger.info("Shutting down AI Services...")
+        logger.debug("Shutting down AI Services...")
         queues.interrupt_signal.set()
         for task in self.tasks:
             task.cancel()

@@ -39,7 +39,7 @@ class BaseLLMService(BaseService):
         self._refresh_system_prompt()
         if len(self.messages) > 1:
             self.messages = [self.messages[0]]
-        self.logger.info("Memory Reset.")
+        self.logger.debug("Memory Reset.")
 
     async def process(self) -> None:
         """Main processing loop for handling input and generating responses."""
@@ -71,7 +71,7 @@ class BaseLLMService(BaseService):
         """Clean text and send to output queue if appropriate."""
         clean_text = self._clean_text(text)
         if self._is_valid_output(clean_text):
-            self.logger.info(f"Speaking: {clean_text}")
+            self.logger.warning(f"Speaking: {clean_text}")
             await self.output_queue.put(clean_text)
 
     def _clean_text(self, text: str) -> str:

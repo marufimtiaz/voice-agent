@@ -24,7 +24,7 @@ class STTService(BaseService):
         model_dir = os.path.join(project_root, "models", "whisper")
         os.makedirs(model_dir, exist_ok=True)
         
-        self.logger.info(f"Loading Whisper model '{self.model_size}'...")
+        self.logger.debug(f"Loading Whisper model '{self.model_size}'...")
         
         # Load the model
         # device="auto" checks for CUDA (NVIDIA) -> CPU
@@ -35,7 +35,7 @@ class STTService(BaseService):
             compute_type="int8", 
             download_root=model_dir
         )
-        self.logger.info("Whisper Model Loaded.")
+        self.logger.debug("Whisper Model Loaded.")
 
     async def process(self):
         loop = asyncio.get_running_loop()
@@ -51,10 +51,10 @@ class STTService(BaseService):
             duration_ms = (time.perf_counter() - start_time) * 1000
             
             if text:
-                self.logger.info(f"STT Result ({duration_ms:.1f} ms): '{text}'")
+                self.logger.warning(f"STT Result ({duration_ms:.1f} ms): '{text}'")
                 await self.output_queue.put(text)
             else:
-                self.logger.info(f"STT Empty ({duration_ms:.1f} ms)")
+                self.logger.debug(f"STT Empty ({duration_ms:.1f} ms)")
             
             self.input_queue.task_done()
 

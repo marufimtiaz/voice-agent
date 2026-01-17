@@ -49,7 +49,7 @@ class VADService(BaseService):
         self.max_silence_windows = int(self.silence_threshold_seconds / window_duration)
 
     async def process(self):
-        self.logger.info(f"VAD Active. Pause Limit: {self.silence_threshold_seconds}s")
+        self.logger.debug(f"VAD Active. Pause Limit: {self.silence_threshold_seconds}s")
         
         while self.is_running:
             chunk: AudioChunk = await self.input_queue.get()
@@ -74,7 +74,7 @@ class VADService(BaseService):
                     
                     # Barge-In Logic
                     if queues.is_agent_speaking:
-                        self.logger.info(f"⚡ Interrupt! (Prob: {speech_prob:.2f})")
+                        self.logger.debug(f"⚡ Interrupt! (Prob: {speech_prob:.2f})")
                         queues.interrupt_signal.set()
                         queues.clear_audio_output()
                         queues.is_agent_speaking = False
@@ -108,7 +108,7 @@ class VADService(BaseService):
                                     sample_rate=settings.SAMPLE_RATE
                                 ))
                                 elapsed_ms = (time.perf_counter() - start_time) * 1000
-                                self.logger.info(f"VAD Segment ({duration:.2f}s, {elapsed_ms:.1f} ms)")
+                                self.logger.debug(f"VAD Segment ({duration:.2f}s, {elapsed_ms:.1f} ms)")
                             
                             # Reset
                             self.speech_buffer = []

@@ -39,7 +39,7 @@ class ConnectionManager:
             if self.service_manager is not None:
                 await self.service_manager.reset_agent_memory()
 
-            logger.info("Client Connecting... Running cleanup.")
+            logger.debug("Client Connecting... Running cleanup.")
             
             # 1. Kill old connection check (Should be redundant now but keeping for safety)
             if self.active_socket:
@@ -63,7 +63,7 @@ class ConnectionManager:
             # 4. Register New
             self.active_socket = websocket
             self.sender_task = asyncio.create_task(self._outbound_loop(websocket))
-            logger.info("Client Connected.")
+            logger.debug("Client Connected.")
 
         # --- INBOUND LOOP ---
         try:
@@ -72,7 +72,7 @@ class ConnectionManager:
                 await self._process_incoming_message(message)
                 
         except WebSocketDisconnect:
-            logger.info("Client Disconnected")
+            logger.debug("Client Disconnected")
         except Exception as e:
             logger.error(f"WebSocket Error: {e}")
         finally:
@@ -98,7 +98,7 @@ class ConnectionManager:
             ))
             
         elif event_type == "start":
-            logger.info(f"Stream Started: {data.get('streamSid')}")
+            logger.debug(f"Stream Started: {data.get('streamSid')}")
 
     async def _outbound_loop(self, websocket: WebSocket):
         try:
@@ -106,7 +106,7 @@ class ConnectionManager:
                 chunk: AudioChunk = await queues.audio_output.get()
                 
                 if queues.interrupt_signal.is_set():
-                    logger.info("Outbound audio interrupted; clearing signal and dropping chunk.")
+                    logger.debug("Outbound audio interrupted; clearing signal and dropping chunk.")
                     queues.interrupt_signal.clear()
                     queues.audio_output.task_done()
                     continue

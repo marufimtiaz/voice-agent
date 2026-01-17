@@ -16,11 +16,11 @@ class BaseService(ABC):
 
     async def start(self):
         self.is_running = True
-        self.logger.info("Service Started")
+        self.logger.debug("Service Started")
         try:
             await self.process()
         except asyncio.CancelledError:
-            self.logger.info("Service Stopped")
+            self.logger.debug("Service Stopped")
         except Exception as e:
             self.logger.error(f"Service Crashed: {e}")
             self.is_running = False

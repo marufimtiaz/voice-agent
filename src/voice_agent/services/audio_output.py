@@ -20,7 +20,7 @@ class AudioOutputService(BaseService):
         )
         
         with stream:
-            self.logger.info(f"Speaker Active ({self.output_sample_rate}Hz)")
+            self.logger.debug(f"Speaker Active ({self.output_sample_rate}Hz)")
             while self.is_running:
                 try:
                     # 1. Wait for data (with timeout so we can check is_running)
@@ -49,7 +49,7 @@ class AudioOutputService(BaseService):
                         for i in range(0, len(audio_data), block_size):
                             # CHECK FOR INTERRUPT
                             if queues.interrupt_signal.is_set():
-                                self.logger.info("Playback Interrupted")
+                                self.logger.debug("Playback Interrupted")
                                 stream.stop() # Stop hardware immediately
                                 queues.interrupt_signal.clear() # Reset signal
                                 break # Break the inner loop (stop current sentence)
@@ -61,7 +61,7 @@ class AudioOutputService(BaseService):
                             stream.write(slice_data)
                     except asyncio.CancelledError:
                         # If we get cancelled mid-sentence, stop immediately
-                        self.logger.info("Speaker Interrupted (Shutdown)")
+                        self.logger.debug("Speaker Interrupted (Shutdown)")
                         stream.stop()
                         raise # Re-raise to let the task die
                         

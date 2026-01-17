@@ -53,7 +53,7 @@ class AudioInputService(BaseService):
                 blocksize=settings.BLOCK_SIZE,
                 callback=self._callback
             ):
-                self.logger.info(f"Microphone Active ({settings.SAMPLE_RATE}Hz)")
+                self.logger.debug(f"Microphone Active ({settings.SAMPLE_RATE}Hz)")
                 
                 # Keep the service alive while streaming
                 while self.is_running:

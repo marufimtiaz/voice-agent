@@ -34,12 +34,12 @@ class TTSService(BaseService):
             raise FileNotFoundError(f"Download voices-v1.0.bin to {voices_path}")
 
         # Load Kokoro (v1.0 supports the .bin file automatically)
-        self.logger.info("Loading Kokoro v1.0...")
+        self.logger.debug("Loading Kokoro v1.0...")
         self.kokoro = Kokoro(model_path, voices_path)
         
         # v1.0 Voice Names: 'af_sarah', 'af_bella', 'am_adam', etc.
         self.voice_id = "af_sarah" 
-        self.logger.info(f"TTS Service Ready. Voice: {self.voice_id}")
+        self.logger.debug(f"TTS Service Ready. Voice: {self.voice_id}")
 
     async def process(self):
         loop = asyncio.get_running_loop()
@@ -50,7 +50,7 @@ class TTSService(BaseService):
             if len(text) < 2:
                 self.input_queue.task_done()
                 continue
-            self.logger.info(f"TTS Input: {text[:120]}")
+            self.logger.debug(f"TTS Input: {text[:120]}")
                 
             # Run generation in thread
             start_time = time.perf_counter()
@@ -65,7 +65,7 @@ class TTSService(BaseService):
                 chunk = AudioChunk(data=audio, sample_rate=sample_rate)
                 
                 await self.output_queue.put(chunk)
-                self.logger.info(f"TTS Generated ({duration_ms:.1f} ms, {len(audio)} samples)")
+                self.logger.debug(f"TTS Generated ({duration_ms:.1f} ms, {len(audio)} samples)")
             else:
                 self.logger.error(f"TTS Generation Failed ({duration_ms:.1f} ms)")
             
