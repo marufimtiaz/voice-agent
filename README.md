@@ -1,1 +1,154 @@
+# Voice Agent
+
+A real-time hospital receptionist voice agent built with FastAPI. It listens in the browser, detects speech, transcribes it locally, sends the text to either Ollama or OpenRouter, speaks the response with Kokoro, and stores appointment data in SQLite.
+
+The agent can check doctor availability, list doctors and schedules, book appointments, list a patient's appointments, and cancel or reschedule appointments.
+
+## How it works
+
+```text
+Browser microphone
+    -> WebSocket (/media-stream)
+    -> Silero VAD
+    -> faster-whisper STT
+    -> Ollama or OpenRouter LLM
+    -> appointment tools + SQLite
+    -> Kokoro TTS
+    -> WebSocket audio + conversation transcript
+```
+
+Speech recognition, voice activity detection, and speech synthesis always run locally. `MODE` only selects whether the LLM uses Ollama (`LOCAL`) or OpenRouter (`CLOUD`).
+
+## Requirements
+
+- Python 3.13 (the version is pinned in `.python-version`)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- Kokoro v1.0 model and voice files
+- For local LLM mode: [Ollama](https://ollama.com/) and a tool-capable chat model
+- A browser with microphone access; microphone capture requires `localhost` or HTTPS
+- Internet access on the first run so Silero VAD and faster-whisper can download their model files
+
+Some platforms also need the system packages for PortAudio and eSpeak NG to install or run the audio dependencies. Package names vary by operating system.
+
+## Setup
+
+1. Install the Python dependencies:
+
+   ```bash
+   uv sync --frozen
+   ```
+
+2. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [Kokoro ONNX v1.0 release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0), then place them here:
+
+   ```text
+   models/
+   `-- kokoro/
+       |-- kokoro-v1.0.onnx
+       `-- voices-v1.0.bin
+   ```
+
+3. Create a `.env` file. For the default local mode:
+
+   ```dotenv
+   MODE=LOCAL
+   OLLAMA_MODEL=gpt-oss:20b-cloud
+   ```
+
+   Make sure Ollama is running and the configured model is available. For example, to use the fully local 20B model instead:
+
+   ```bash
+   ollama pull gpt-oss:20b
+   ```
+
+   ```dotenv
+   MODE=LOCAL
+   OLLAMA_MODEL=gpt-oss:20b
+   ```
+
+   To use OpenRouter for the LLM:
+
+   ```dotenv
+   MODE=CLOUD
+   OPENROUTER_API_KEY=your_api_key
+   OPENROUTER_MODEL=arcee-ai/trinity-mini:free
+   ```
+
+## Run the browser app
+
+Start the FastAPI development server from the repository root:
+
+```bash
 uv run fastapi dev src/voice_agent/main.py
+```
+
+Open <http://127.0.0.1:8000>, allow microphone access, and press the call button. The chat icon in the upper-right corner shows the live transcript.
+
+Only one WebSocket call can be active at a time. Additional connections are closed with a `Line Busy` response.
+
+For a production-style server, run:
+
+```bash
+uv run uvicorn voice_agent.main:app --host 0.0.0.0 --port 8000
+```
+
+If the app is exposed outside the local machine, serve it over HTTPS so browsers permit microphone access.
+
+## Run the text-only CLI
+
+The CLI exercises the local Ollama agent and appointment tools without loading VAD, Whisper, or Kokoro:
+
+```bash
+uv run python scripts/cli_chat.py
+```
+
+Enter `db` to inspect booked appointments and `quit` or `exit` to stop. The CLI always uses `LocalLLMService`, regardless of `MODE`.
+
+## Configuration
+
+Settings are loaded from `.env` by `src/voice_agent/config.py`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MODE` | `LOCAL` | Selects `LOCAL` (Ollama) or `CLOUD` (OpenRouter) for the LLM. |
+| `OLLAMA_MODEL` | `gpt-oss:20b-cloud` | Ollama model used in local mode. |
+| `OPENROUTER_API_KEY` | empty | OpenRouter API key required in cloud mode. |
+| `OPENROUTER_MODEL` | `arcee-ai/trinity-mini:free` | OpenRouter model used in cloud mode. |
+| `WHISPER_MODEL` | `base.en` | faster-whisper model name. |
+| `KOKORO_MODEL_PATH` | `models/kokoro/kokoro-v1.0.onnx` | Path to the Kokoro ONNX model. |
+| `KOKORO_VOICES_PATH` | `models/kokoro/voices-v1.0.bin` | Path to the Kokoro voices file. |
+| `DATABASE_URL` | `sqlite+aiosqlite:///.../hospital.db` | SQLAlchemy-compatible async database URL. |
+| `SEED_DB` | `true` | Seeds the default doctors and schedules when the database is empty. |
+| `SAMPLE_RATE` | `16000` | Input and WebSocket output sample rate. Keep this at 16 kHz unless the browser client is updated too. |
+| `OUTPUT_SAMPLE_RATE` | `24000` | Configured device-output rate; WebSocket output is resampled to `SAMPLE_RATE`. |
+| `CHANNELS` | `1` | Audio channel count for device input. |
+| `BLOCK_SIZE` | `512` | Audio input frames per buffer. |
+
+`IO_MODE` and `OLLAMA_URL` are currently defined in settings but are not wired into the active browser or CLI runtime paths.
+
+## Data and downloaded models
+
+On startup, the app creates `hospital.db` and, by default, seeds three doctors with weekly schedules. The database, `.env`, and downloaded model directories are ignored by Git.
+
+The first voice run downloads and caches:
+
+- Silero VAD under `models/hub/`
+- faster-whisper under `models/whisper/`
+
+Delete `hospital.db` to start with a fresh database. It will be recreated and seeded on the next startup while `SEED_DB=true`.
+
+## Project layout
+
+```text
+src/voice_agent/
+|-- api/websocket.py       # Browser audio and transcript WebSocket
+|-- core/                  # Lifecycle, queues, database, models, and seed data
+|-- services/
+|   |-- cloud/llm.py       # OpenRouter LLM
+|   |-- local/             # Ollama LLM, faster-whisper STT, and Kokoro TTS
+|   |-- tools.py           # Appointment tool schemas and implementations
+|   `-- vad.py             # Silero voice activity detection and interruption
+|-- static/index.html      # Browser call UI
+`-- main.py                # FastAPI application
+
+scripts/cli_chat.py        # Text-only local agent runner
+```
