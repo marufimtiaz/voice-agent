@@ -1,7 +1,7 @@
 from datetime import datetime, date as dt_date, time as dt_time
 from typing import Optional, List
-from sqlmodel import SQLModel, Field, Relationship, UniqueConstraint
-from sqlalchemy import Index, CheckConstraint
+from sqlmodel import SQLModel, Field, Relationship
+from sqlalchemy import Index, CheckConstraint, text
 
 class Doctor(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -14,7 +14,12 @@ class Doctor(SQLModel, table=True):
 
 class Appointment(SQLModel, table=True):
     __table_args__ = (
-        UniqueConstraint("doctor_id", "start_time", name="uq_doctor_start_time"),
+        # One *scheduled* appointment per doctor and start time. Cancelled and
+        # completed rows don't block the slot, so a cancelled time can be rebooked.
+        Index(
+            "uq_doctor_start_scheduled", "doctor_id", "start_time",
+            unique=True, sqlite_where=text("status = 'scheduled'"),
+        ),
         Index("ix_appt_doctor_time_status", "doctor_id", "start_time", "status"),
         CheckConstraint(
             "status IN ('scheduled', 'cancelled', 'completed')",
@@ -25,6 +30,8 @@ class Appointment(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     doctor_id: int = Field(foreign_key="doctor.id", index=True)
     patient_name: str = Field(max_length=128)
+    # Digits only. NULL for bookings made before phone numbers were required.
+    patient_phone: Optional[str] = Field(default=None, max_length=32)
     start_time: datetime = Field(index=True)
     status: str = Field(default="scheduled", max_length=16)
     

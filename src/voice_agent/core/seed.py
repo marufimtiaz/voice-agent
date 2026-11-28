@@ -4,10 +4,12 @@ from sqlmodel import select
 from voice_agent.core.database import get_session
 from voice_agent.core.models import Doctor, DoctorSchedule
 
-DOCTOR_SEEDS: List[Doctor] = [
-    Doctor(name="Dr. Smith", specialization="Cardiologist"),
-    Doctor(name="Dr. Jones", specialization="Dermatologist"),
-    Doctor(name="Dr. House", specialization="Diagnostician"),
+# Plain data, not Doctor objects: ORM instances can't be re-added once a
+# session has used them, which broke seeding a second database in one process.
+DOCTOR_SEEDS: List[Dict[str, str]] = [
+    {"name": "Dr. Smith", "specialization": "Cardiologist"},
+    {"name": "Dr. Jones", "specialization": "Dermatologist"},
+    {"name": "Dr. House", "specialization": "Diagnostician"},
 ]
 
 SCHEDULE_SEEDS = {
@@ -57,7 +59,7 @@ async def seed_doctors() -> None:
         
         if not first:
             print("--- Seeding Database ---")
-            session.add_all(DOCTOR_SEEDS)
+            session.add_all([Doctor(**seed) for seed in DOCTOR_SEEDS])
             await session.commit()
 
             result = await session.execute(select(Doctor))

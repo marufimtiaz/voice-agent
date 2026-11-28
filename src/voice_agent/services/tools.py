@@ -1,8 +1,8 @@
 import difflib
 import json
 import re
-from datetime import datetime, date, time
-from typing import Dict, Any, Optional, Union, List, Sequence
+from datetime import datetime, date, time, timedelta
+from typing import Dict, Any, Optional, Union, List, Sequence, Tuple
 from sqlmodel import select
 from sqlalchemy.exc import IntegrityError
 from voice_agent.core.database import get_session
@@ -26,6 +26,31 @@ def _specialty_stem(value: str) -> str:
 def _specialty_matches(requested: str, actual: str) -> bool:
     req, act = _specialty_stem(requested), _specialty_stem(actual)
     return len(req) >= 3 and (act.startswith(req) or req.startswith(act))
+
+
+SLOT_MINUTES = 15
+SLOT = timedelta(minutes=SLOT_MINUTES)
+
+# Same reply whether the time, name or phone was wrong, so callers can't probe bookings.
+_NOT_FOUND_FOR_CALLER = "No appointment was found at that time for that name and phone number."
+
+
+def _normalize_phone(value: Optional[str]) -> Optional[str]:
+    """Digits of a phone number, or None if it doesn't look like one."""
+    digits = re.sub(r"\D", "", value or "")
+    return digits if 7 <= len(digits) <= 15 else None
+
+
+def _phone_arg(args: Dict[str, Any]) -> str:
+    """The patient_phone tool argument as a string ("" if missing or not text);
+    the tools themselves reply with a clear error when it's unusable."""
+    value = args.get("patient_phone")
+    return value if isinstance(value, str) else ""
+
+
+def _same_person(name_a: str, name_b: str) -> bool:
+    """Compare patient names ignoring case and extra spaces."""
+    return " ".join(name_a.split()).casefold() == " ".join(name_b.split()).casefold()
 
 
 _DOCTOR_TITLES = {"dr", "doctor", "doc"}
@@ -85,15 +110,16 @@ APPOINTMENT_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "book_appointment",
-            "description": "Book an appointment for a patient. returns success or failure.",
+            "description": "Book a 15-minute appointment for a patient. Appointments start on the quarter hour (:00, :15, :30, :45). Requires the patient's full name and phone number. Returns success or failure.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "doctor_name": {"type": "string"},
-                    "date_time": {"type": "string", "description": "ISO 8601 date time"},
-                    "patient_name": {"type": "string", "description": "Full name of the patient"}
+                    "date_time": {"type": "string", "description": "ISO 8601 date time on a quarter hour"},
+                    "patient_name": {"type": "string", "description": "Full name of the patient"},
+                    "patient_phone": {"type": "string", "description": "Patient's phone number, as given by the caller"}
                 },
-                "required": ["doctor_name", "date_time", "patient_name"]
+                "required": ["doctor_name", "date_time", "patient_name", "patient_phone"]
             }
         }
     },
@@ -130,7 +156,7 @@ APPOINTMENT_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "list_appointments",
-            "description": "List appointments for a doctor on a given date. Optional status filter.",
+            "description": "List the booked appointment times for a doctor on a given date (no patient details). Optional status filter.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -161,15 +187,16 @@ APPOINTMENT_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "cancel_appointment",
-            "description": "Cancel an appointment by doctor, time, and patient name.",
+            "description": "Cancel an appointment. Requires the doctor, time, and the patient's full name and the phone number used when booking.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "doctor_name": {"type": "string"},
                     "date_time": {"type": "string", "description": "ISO 8601 date time"},
-                    "patient_name": {"type": "string", "description": "Full name of the patient"}
+                    "patient_name": {"type": "string", "description": "Full name of the patient"},
+                    "patient_phone": {"type": "string", "description": "Patient's phone number, as given by the caller"}
                 },
-                "required": ["doctor_name", "date_time", "patient_name"]
+                "required": ["doctor_name", "date_time", "patient_name", "patient_phone"]
             }
         }
     },
@@ -177,16 +204,17 @@ APPOINTMENT_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "reschedule_appointment",
-            "description": "Reschedule an existing appointment to a new time.",
+            "description": "Reschedule an existing appointment to a new quarter-hour time. Requires the patient's full name and the phone number used when booking.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "doctor_name": {"type": "string"},
                     "old_date_time": {"type": "string", "description": "Existing ISO 8601 date time"},
-                    "new_date_time": {"type": "string", "description": "New ISO 8601 date time"},
-                    "patient_name": {"type": "string", "description": "Full name of the patient"}
+                    "new_date_time": {"type": "string", "description": "New ISO 8601 date time on a quarter hour"},
+                    "patient_name": {"type": "string", "description": "Full name of the patient"},
+                    "patient_phone": {"type": "string", "description": "Patient's phone number, as given by the caller"}
                 },
-                "required": ["doctor_name", "old_date_time", "new_date_time", "patient_name"]
+                "required": ["doctor_name", "old_date_time", "new_date_time", "patient_name", "patient_phone"]
             }
         }
     }
@@ -196,10 +224,15 @@ APPOINTMENT_TOOLS_SCHEMA = [
 class AppointmentToolkit:
     @staticmethod
     def _parse_datetime(value: str) -> Optional[datetime]:
+        """Parse an ISO datetime; times with a zone ("...Z") become local naive time,
+        which is how appointments and schedules are stored."""
         try:
-            return datetime.fromisoformat(value)
+            parsed = datetime.fromisoformat(value)
         except ValueError:
             return None
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
 
     @staticmethod
     def _parse_date(value: str) -> Optional[date]:
@@ -214,28 +247,33 @@ class AppointmentToolkit:
         return parsed or datetime.now().date()
 
     @staticmethod
-    def _availability_for_date(schedule_rows: List[DoctorSchedule], exceptions: List[DoctorException], target_date: date) -> Optional[Dict[str, str]]:
-        """Return availability window for the date, or None if unavailable."""
-        # Exceptions take precedence
+    def _working_hours(schedule_rows: List[DoctorSchedule], exceptions: List[DoctorException], target_date: date) -> Optional[Tuple[time, time]]:
+        """The doctor's (start, end) hours on a date, or None if not working.
+
+        This is the single rule for every tool. An exception for the date wins:
+        a day off removes the day, custom hours replace (or add) the day, and an
+        exception with neither leaves the weekly schedule in force.
+        """
         for ex in exceptions:
             if ex.date == target_date:
                 if ex.is_unavailable:
                     return None
                 if ex.start_time and ex.end_time:
-                    return {
-                        "start_time": ex.start_time.isoformat(),
-                        "end_time": ex.end_time.isoformat(),
-                    }
-                return None
+                    return ex.start_time, ex.end_time
 
         dow = target_date.weekday()
         for s in schedule_rows:
             if s.day_of_week == dow:
-                return {
-                    "start_time": s.start_time.isoformat(),
-                    "end_time": s.end_time.isoformat(),
-                }
+                return s.start_time, s.end_time
         return None
+
+    @staticmethod
+    def _availability_for_date(schedule_rows: List[DoctorSchedule], exceptions: List[DoctorException], target_date: date) -> Optional[Dict[str, str]]:
+        """Return availability window for the date, or None if unavailable."""
+        hours = AppointmentToolkit._working_hours(schedule_rows, exceptions, target_date)
+        if hours is None:
+            return None
+        return {"start_time": hours[0].isoformat(), "end_time": hours[1].isoformat()}
 
     @staticmethod
     async def _find_doctor(session, doctor_name: str) -> Optional[Doctor]:
@@ -248,49 +286,79 @@ class AppointmentToolkit:
         return doctor
 
     @staticmethod
-    async def _is_available(session, doctor: Doctor, requested_dt: datetime) -> Dict[str, Any]:
+    async def _is_available(
+        session, doctor: Doctor, requested_dt: datetime, ignore_appointment_id: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Can a SLOT_MINUTES appointment start at requested_dt with this doctor?
+
+        ignore_appointment_id lets a reschedule move an appointment onto a slot
+        that overlaps its own current time.
+        """
+        if requested_dt <= datetime.now():
+            return {"status": "busy", "message": "That time has already passed."}
+
+        if requested_dt.minute % SLOT_MINUTES or requested_dt.second or requested_dt.microsecond:
+            return {
+                "status": "invalid_time",
+                "message": f"Appointments start every {SLOT_MINUTES} minutes, "
+                           "for example 10:00, 10:15, 10:30 or 10:45.",
+            }
+
         requested_date = requested_dt.date()
-        requested_time = requested_dt.time()
-        requested_day = requested_dt.weekday()
-
-        ex_stmt = select(DoctorException).where(
+        ex_result = await session.execute(select(DoctorException).where(
             DoctorException.doctor_id == doctor.id,
-            DoctorException.date == requested_date
-        )
-        ex_result = await session.execute(ex_stmt)
-        exception = ex_result.scalars().first()
-
-        if exception:
-            if exception.is_unavailable:
-                return {"status": "busy", "message": "Doctor is unavailable on this date."}
-            if exception.start_time and exception.end_time:
-                if not (exception.start_time <= requested_time < exception.end_time):
-                    return {"status": "busy", "message": "Outside custom availability hours."}
-
-        sched_stmt = select(DoctorSchedule).where(
+            DoctorException.date == requested_date,
+        ))
+        exceptions = ex_result.scalars().all()
+        sched_result = await session.execute(select(DoctorSchedule).where(
             DoctorSchedule.doctor_id == doctor.id,
-            DoctorSchedule.day_of_week == requested_day
-        )
-        sched_result = await session.execute(sched_stmt)
-        schedule = sched_result.scalars().first()
+            DoctorSchedule.day_of_week == requested_dt.weekday(),
+        ))
+        schedules = sched_result.scalars().all()
 
-        if not schedule:
+        hours = AppointmentToolkit._working_hours(schedules, exceptions, requested_date)
+        if hours is None:
+            if any(ex.is_unavailable for ex in exceptions):
+                return {"status": "busy", "message": "Doctor is unavailable on this date."}
             return {"status": "busy", "message": "Doctor is not scheduled on this day."}
 
-        if not (schedule.start_time <= requested_time < schedule.end_time):
+        day_start = datetime.combine(requested_date, hours[0])
+        day_end = datetime.combine(requested_date, hours[1])
+        if not (day_start <= requested_dt and requested_dt + SLOT <= day_end):
             return {"status": "busy", "message": "Outside working hours."}
 
-        stmt = select(Appointment).where(
+        # Any scheduled appointment starting within one slot length either side overlaps.
+        overlap_stmt = select(Appointment).where(
             Appointment.doctor_id == doctor.id,
-            Appointment.start_time == requested_dt,
-            Appointment.status == "scheduled"
+            Appointment.status == "scheduled",
+            Appointment.start_time > requested_dt - SLOT,
+            Appointment.start_time < requested_dt + SLOT,
         )
-        existing = await session.execute(stmt)
-
-        if existing.scalars().first():
+        if ignore_appointment_id is not None:
+            overlap_stmt = overlap_stmt.where(Appointment.id != ignore_appointment_id)
+        if (await session.execute(overlap_stmt)).scalars().first():
             return {"status": "busy", "message": "Slot already taken."}
 
         return {"status": "available", "message": "Slot is open."}
+
+    @staticmethod
+    async def _find_patient_appointment(
+        session, doctor: Doctor, start: datetime, patient_name: str, phone: str
+    ) -> Optional[Appointment]:
+        """The scheduled appointment at this time whose name and phone both match.
+
+        Bookings made before phone numbers were required have no phone and
+        never match, so they can't be changed over the phone.
+        """
+        result = await session.execute(select(Appointment).where(
+            Appointment.doctor_id == doctor.id,
+            Appointment.start_time == start,
+            Appointment.status == "scheduled",
+        ))
+        for appointment in result.scalars().all():
+            if appointment.patient_phone == phone and _same_person(appointment.patient_name, patient_name):
+                return appointment
+        return None
     
     @staticmethod
     async def check_availability(doctor_name: str, date_time: str) -> str:
@@ -319,13 +387,18 @@ class AppointmentToolkit:
             return json.dumps({"status": "error", "message": "System error checking schedule."})
 
     @staticmethod
-    async def book_appointment(doctor_name: str, date_time: str, patient_name: str) -> str:
+    async def book_appointment(doctor_name: str, date_time: str, patient_name: str, patient_phone: str) -> str:
         """Atomic booking with commit."""
         logger.info(f"Booking: {patient_name} with {doctor_name}")
         try:
             requested_dt = AppointmentToolkit._parse_datetime(date_time)
             if requested_dt is None:
                 return json.dumps({"status": "error", "message": "Invalid date_time format."})
+            phone = _normalize_phone(patient_phone)
+            if phone is None:
+                return json.dumps({"status": "error", "message": "A valid phone number is required to book."})
+            if not patient_name.strip():
+                return json.dumps({"status": "error", "message": "The patient's full name is required to book."})
 
             async for session in get_session():
                 # 1. Find Doctor
@@ -344,7 +417,8 @@ class AppointmentToolkit:
 
                 new_appt = Appointment(
                     doctor_id=doctor.id,
-                    patient_name=patient_name,
+                    patient_name=" ".join(patient_name.split()),
+                    patient_phone=phone,
                     start_time=requested_dt,
                     status="scheduled"
                 )
@@ -361,7 +435,8 @@ class AppointmentToolkit:
             return json.dumps({"status": "error", "message": "Database connection lost."})
 
         except Exception as e:
-            return json.dumps({"status": "error", "message": str(e)})
+            logger.error(f"DB Error in book_appointment: {e}", exc_info=True)
+            return json.dumps({"status": "error", "message": "System error booking the appointment."})
 
     @staticmethod
     async def list_doctors() -> str:
@@ -520,14 +595,10 @@ class AppointmentToolkit:
                 result = await session.execute(stmt)
                 appointments = result.scalars().all()
 
+                # Booked times only: any caller can ask, so no patient details.
                 payload = [
-                    {
-                        "id": a.id,
-                        "patient_name": a.patient_name,
-                        "start_time": a.start_time.isoformat(),
-                        "status": a.status,
-                    }
-                    for a in appointments
+                    {"start_time": a.start_time.isoformat(), "status": a.status}
+                    for a in sorted(appointments, key=lambda a: a.start_time)
                 ]
 
                 return json.dumps({
@@ -542,27 +613,25 @@ class AppointmentToolkit:
             return json.dumps({"status": "error", "message": "System error listing appointments."})
 
     @staticmethod
-    async def cancel_appointment(doctor_name: str, date_time: str, patient_name: str) -> str:
+    async def cancel_appointment(doctor_name: str, date_time: str, patient_name: str, patient_phone: str) -> str:
         logger.info(f"Cancel appointment: {doctor_name} @ {date_time}")
         requested_dt = AppointmentToolkit._parse_datetime(date_time)
         if requested_dt is None:
             return json.dumps({"status": "error", "message": "Invalid date_time format."})
+        phone = _normalize_phone(patient_phone)
+        if phone is None:
+            return json.dumps({"status": "error", "message": "The phone number used for the booking is required."})
         try:
             async for session in get_session():
                 doctor = await AppointmentToolkit._find_doctor(session, doctor_name)
                 if not doctor:
                     return json.dumps({"status": "error", "message": "Doctor not found."})
 
-                stmt = select(Appointment).where(
-                    Appointment.doctor_id == doctor.id,
-                    Appointment.start_time == requested_dt,
-                    Appointment.patient_name == patient_name,
-                    Appointment.status == "scheduled",
+                appointment = await AppointmentToolkit._find_patient_appointment(
+                    session, doctor, requested_dt, patient_name, phone
                 )
-                result = await session.execute(stmt)
-                appointment = result.scalars().first()
                 if not appointment:
-                    return json.dumps({"status": "error", "message": "Appointment not found."})
+                    return json.dumps({"status": "error", "message": _NOT_FOUND_FOR_CALLER})
 
                 appointment.status = "cancelled"
                 await session.commit()
@@ -573,35 +642,41 @@ class AppointmentToolkit:
             return json.dumps({"status": "error", "message": "System error cancelling appointment."})
 
     @staticmethod
-    async def reschedule_appointment(doctor_name: str, old_date_time: str, new_date_time: str, patient_name: str) -> str:
+    async def reschedule_appointment(
+        doctor_name: str, old_date_time: str, new_date_time: str, patient_name: str, patient_phone: str
+    ) -> str:
         logger.info(f"Reschedule appointment: {doctor_name} {old_date_time} -> {new_date_time}")
         old_dt = AppointmentToolkit._parse_datetime(old_date_time)
         new_dt = AppointmentToolkit._parse_datetime(new_date_time)
         if old_dt is None or new_dt is None:
             return json.dumps({"status": "error", "message": "Invalid date_time format."})
+        phone = _normalize_phone(patient_phone)
+        if phone is None:
+            return json.dumps({"status": "error", "message": "The phone number used for the booking is required."})
         try:
             async for session in get_session():
                 doctor = await AppointmentToolkit._find_doctor(session, doctor_name)
                 if not doctor:
                     return json.dumps({"status": "error", "message": "Doctor not found."})
 
-                stmt = select(Appointment).where(
-                    Appointment.doctor_id == doctor.id,
-                    Appointment.start_time == old_dt,
-                    Appointment.patient_name == patient_name,
-                    Appointment.status == "scheduled",
+                appointment = await AppointmentToolkit._find_patient_appointment(
+                    session, doctor, old_dt, patient_name, phone
                 )
-                result = await session.execute(stmt)
-                appointment = result.scalars().first()
                 if not appointment:
-                    return json.dumps({"status": "error", "message": "Appointment not found."})
+                    return json.dumps({"status": "error", "message": _NOT_FOUND_FOR_CALLER})
 
-                availability = await AppointmentToolkit._is_available(session, doctor, new_dt)
+                availability = await AppointmentToolkit._is_available(
+                    session, doctor, new_dt, ignore_appointment_id=appointment.id
+                )
                 if availability.get("status") != "available":
                     return json.dumps({"status": "failed", "reason": availability.get("message")})
 
                 appointment.start_time = new_dt
-                await session.commit()
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    await session.rollback()
+                    return json.dumps({"status": "failed", "reason": "That slot was just taken."})
                 return json.dumps({"status": "rescheduled", "id": appointment.id, "new_time": new_dt.isoformat()})
             return json.dumps({"status": "error", "message": "Database session failed."})
         except Exception as e:
@@ -670,7 +745,7 @@ class AppointmentToolkit:
             if not isinstance(d_name, str) or not isinstance(d_time, str) or not isinstance(p_name, str):
                 return json.dumps({"error": "Invalid arguments for book_appointment"})
 
-            return await AppointmentToolkit.book_appointment(d_name, d_time, p_name)
+            return await AppointmentToolkit.book_appointment(d_name, d_time, p_name, _phone_arg(args_dict))
             
         elif tool_name == "list_doctors":
             specialization = args_dict.get("specialization")
@@ -715,7 +790,7 @@ class AppointmentToolkit:
             p_name = args_dict.get("patient_name")
             if not isinstance(d_name, str) or not isinstance(d_time, str) or not isinstance(p_name, str):
                 return json.dumps({"error": "Invalid arguments for cancel_appointment"})
-            return await AppointmentToolkit.cancel_appointment(d_name, d_time, p_name)
+            return await AppointmentToolkit.cancel_appointment(d_name, d_time, p_name, _phone_arg(args_dict))
 
         elif tool_name == "reschedule_appointment":
             d_name = args_dict.get("doctor_name")
@@ -724,6 +799,8 @@ class AppointmentToolkit:
             p_name = args_dict.get("patient_name")
             if not isinstance(d_name, str) or not isinstance(old_time, str) or not isinstance(new_time, str) or not isinstance(p_name, str):
                 return json.dumps({"error": "Invalid arguments for reschedule_appointment"})
-            return await AppointmentToolkit.reschedule_appointment(d_name, old_time, new_time, p_name)
+            return await AppointmentToolkit.reschedule_appointment(
+                d_name, old_time, new_time, p_name, _phone_arg(args_dict)
+            )
             
         return json.dumps({"error": "Unknown tool"})
