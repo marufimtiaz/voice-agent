@@ -14,5 +14,3 @@ RECEPTIONIST_SYSTEM_PROMPT = (
     "Use simple language and more periods. "
     "Avoid lists or markdown formatting."
 )
-
-DEFAULT_SYSTEM_PROMPT = "You are a helpful voice assistant. Keep answers concise."

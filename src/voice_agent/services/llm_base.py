@@ -60,23 +60,70 @@ class BaseLLMService(BaseService):
         """Append a user message to the conversation history."""
         self.messages.append({"role": "user", "content": text})
 
+    MAX_TOOL_STEPS = 5
+
     async def _reasoning_loop(self) -> None:
-        """Run the reasoning loop for tool usage (max 3 turns)."""
-        for _ in range(3):
+        """Let the model call tools for up to MAX_TOOL_STEPS steps, then make it answer.
+
+        If every step asked for more tools, one last step runs with tools disabled
+        so the caller always hears a reply instead of silence.
+        """
+        self._acked_this_turn = False
+        for _ in range(self.MAX_TOOL_STEPS):
             should_continue = await self._generate_step()
             if not should_continue:
-                break
+                return
+        self.logger.warning(f"Tool step limit ({self.MAX_TOOL_STEPS}) reached; forcing a spoken answer.")
+        # Temporary nudge: with tools disabled, some models write the tool call as text.
+        nudge = {
+            "role": "user",
+            "content": "(System: no more lookups are possible. Answer the caller now in plain "
+                       "spoken sentences using only the information above.)",
+        }
+        self.messages.append(nudge)
+        try:
+            await self._generate_step(allow_tools=False)
+        finally:
+            self.messages = [m for m in self.messages if m is not nudge]
+        last = self.messages[-1]
+        if last.get("role") != "assistant" or not self._is_speakable(str(last.get("content") or "")):
+            await self._send_response("Sorry, I couldn't finish that. Could you say it again?")
 
-    async def _generate_step(self) -> bool:
+    async def _ack_once(self) -> None:
+        """Say a short holding line before the first tool lookup of a caller turn."""
+        if not getattr(self, "_acked_this_turn", False):
+            self._acked_this_turn = True
+            await self._send_response("Let me check that for you.")
+
+    @staticmethod
+    def _is_speakable(text: str) -> bool:
+        """False for empty text or raw JSON (e.g. a tool call the model wrote as text)."""
+        stripped = text.strip()
+        if not stripped:
+            return False
+        if stripped[0] in "{[":
+            try:
+                json.loads(stripped)
+                return False
+            except ValueError:
+                return not stripped.endswith(("}", "]"))
+        return True
+
+    async def _generate_step(self, allow_tools: bool = True) -> bool:
         """
         Implementation-specific generation logic.
         Must return True if loop should continue (tool call), False otherwise.
+        With allow_tools=False the model must answer in text; any tool calls it
+        still emits are ignored.
         """
         raise NotImplementedError
 
     async def _flush_buffer(self, text: str) -> None:
         """Clean text and send to output queue if appropriate."""
         clean_text = self._clean_text(text)
+        if not self._is_speakable(clean_text):
+            self.logger.warning(f"Not speaking non-speech output: {clean_text[:80]!r}")
+            return
         if self._is_valid_output(clean_text):
             self.logger.warning(f"Speaking: {clean_text}")
             await self._send_response(clean_text)

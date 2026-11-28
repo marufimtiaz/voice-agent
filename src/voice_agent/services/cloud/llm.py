@@ -6,7 +6,7 @@ from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolPara
 
 from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
-from voice_agent.services.prompts import DEFAULT_SYSTEM_PROMPT
+from voice_agent.services.prompts import RECEPTIONIST_SYSTEM_PROMPT
 from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA, AppointmentToolkit
 
 class CloudLLMService(BaseLLMService):
@@ -35,7 +35,7 @@ class CloudLLMService(BaseLLMService):
             # default_headers=headers
         )
         
-        self.set_system_prompt(DEFAULT_SYSTEM_PROMPT)
+        self.set_system_prompt(RECEPTIONIST_SYSTEM_PROMPT)
 
     def _adapt_messages_for_model(self) -> List[ChatCompletionMessageParam]:
         """Adapt system messages for providers/models that don't support system/developer instructions."""
@@ -53,7 +53,7 @@ class CloudLLMService(BaseLLMService):
             return adapted
         return self.messages  # type: ignore
 
-    async def _generate_step(self) -> bool:
+    async def _generate_step(self, allow_tools: bool = True) -> bool:
         try:
             start_time = time.perf_counter()
             strict_messages = self._adapt_messages_for_model()
@@ -62,13 +62,16 @@ class CloudLLMService(BaseLLMService):
                 model=settings.OPENROUTER_MODEL,
                 messages=strict_messages,
                 tools=cast(List[ChatCompletionToolParam], APPOINTMENT_TOOLS_SCHEMA),
+                # Tools stay declared (the history contains tool calls) but can't be called.
+                tool_choice="auto" if allow_tools else "none",
                 stream=True,
                 extra_body={"include_usage": False}
             )
             
             full_content = ""
             buffer = ""
-            tool_calls_by_id: Dict[str, Dict[str, Any]] = {}
+            # Keyed by stream index: only a call's first chunk carries its id.
+            tool_calls_by_index: Dict[int, Dict[str, Any]] = {}
 
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].finish_reason == "error":
@@ -82,15 +85,17 @@ class CloudLLMService(BaseLLMService):
 
                 if delta.tool_calls:
                     for tc in delta.tool_calls:
-                        call_id = tc.id or f"idx_{getattr(tc, 'index', 0)}"
-                        existing = tool_calls_by_id.get(call_id)
+                        index = tc.index or 0
+                        existing = tool_calls_by_index.get(index)
                         if not existing:
                             existing = {
-                                "id": call_id,
+                                "id": tc.id or f"call_{index}",
                                 "type": "function",
                                 "function": {"name": "", "arguments": ""}
                             }
-                            tool_calls_by_id[call_id] = existing
+                            tool_calls_by_index[index] = existing
+                        elif tc.id:
+                            existing["id"] = tc.id
 
                         if tc.function and tc.function.name:
                             existing["function"]["name"] = tc.function.name
@@ -110,7 +115,10 @@ class CloudLLMService(BaseLLMService):
 
             # Update Memory
             final_message: Dict[str, Any] = {"role": "assistant", "content": full_content}
-            tool_calls = list(tool_calls_by_id.values())
+            tool_calls = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
+            if tool_calls and not allow_tools:
+                self.logger.warning(f"Ignoring {len(tool_calls)} tool call(s) on the final answer step.")
+                tool_calls = []
             if tool_calls:
                 final_message["tool_calls"] = tool_calls
             self.messages.append(final_message)
@@ -121,7 +129,7 @@ class CloudLLMService(BaseLLMService):
             if tool_calls:
                 self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
                 if not full_content.strip():
-                    await self.output_queue.put("Let me check that for you.")
+                    await self._ack_once()
 
                 for tool in tool_calls:
                     func_name = tool["function"]["name"]

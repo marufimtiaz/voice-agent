@@ -25,18 +25,18 @@ class LocalLLMService(BaseLLMService):
         
         self.set_system_prompt(RECEPTIONIST_SYSTEM_PROMPT)
 
-    async def _generate_step(self) -> bool:
+    async def _generate_step(self, allow_tools: bool = True) -> bool:
         try:
             loop = asyncio.get_running_loop()
             start_time = time.perf_counter()
-            
-            # 1. STREAMING REQUEST
+
+            # 1. STREAMING REQUEST (Ollama has no tool_choice; omit tools to force text)
             def run_inference():
                 return ollama.chat(
                     model=settings.OLLAMA_MODEL,
                     messages=self.messages,
-                    tools=APPOINTMENT_TOOLS_SCHEMA,
-                    stream=True 
+                    tools=APPOINTMENT_TOOLS_SCHEMA if allow_tools else None,
+                    stream=True
                 )
             
             stream = await loop.run_in_executor(None, run_inference)
@@ -89,6 +89,9 @@ class LocalLLMService(BaseLLMService):
                 "content": full_content
             }
             tool_calls = list(tool_calls_by_id.values())
+            if tool_calls and not allow_tools:
+                self.logger.warning(f"Ignoring {len(tool_calls)} tool call(s) on the final answer step.")
+                tool_calls = []
             if tool_calls:
                 final_message["tool_calls"] = tool_calls
             
@@ -100,7 +103,7 @@ class LocalLLMService(BaseLLMService):
             if tool_calls:
                 self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
                 if not full_content.strip():
-                     await self._send_response("Let me check that for you.")
+                    await self._ack_once()
 
                 for tool in tool_calls:
                     func_name = tool["function"]["name"]
@@ -143,5 +146,7 @@ class LocalLLMService(BaseLLMService):
 
         except Exception as e:
             self.logger.error(f"LLM Error: {e}")
-            await self._send_response("I'm having trouble accessing the system.")
+            error_text = "I'm having trouble accessing the system."
+            self.messages.append({"role": "assistant", "content": error_text})
+            await self._send_response(error_text)
             return False

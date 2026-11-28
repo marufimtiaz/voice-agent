@@ -1,6 +1,8 @@
+import difflib
 import json
+import re
 from datetime import datetime, date, time
-from typing import Dict, Any, Optional, Union, List
+from typing import Dict, Any, Optional, Union, List, Sequence
 from sqlmodel import select
 from sqlalchemy.exc import IntegrityError
 from voice_agent.core.database import get_session
@@ -8,6 +10,59 @@ from voice_agent.core.models import Doctor, Appointment, DoctorSchedule, DoctorE
 from voice_agent.core.logger import get_logger
 
 logger = get_logger("Tools")
+
+_SPECIALTY_SUFFIXES = ("ists", "ist", "ians", "ian", "ies", "y", "s")
+
+
+def _specialty_stem(value: str) -> str:
+    """Reduce a specialty to a stem so 'cardiology' matches 'Cardiologist'."""
+    word = value.strip().lower()
+    for suffix in _SPECIALTY_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[: -len(suffix)]
+    return word
+
+
+def _specialty_matches(requested: str, actual: str) -> bool:
+    req, act = _specialty_stem(requested), _specialty_stem(actual)
+    return len(req) >= 3 and (act.startswith(req) or req.startswith(act))
+
+
+_DOCTOR_TITLES = {"dr", "doctor", "doc"}
+
+
+def _name_tokens(name: str) -> List[str]:
+    """Lowercase name words without titles or punctuation: 'Dr. Smith' -> ['smith']."""
+    words = re.findall(r"[a-z]+", name.lower())
+    return [w for w in words if w not in _DOCTOR_TITLES]
+
+
+def _match_doctor_name(requested: Optional[str], doctors: Sequence[Doctor]) -> Optional[Doctor]:
+    """Return the single doctor a spoken name refers to, or None if no unique match.
+
+    Tries, in order: same name ignoring title and punctuation; every spoken word
+    appears in the doctor's name (e.g. surname only); a close spelling of one
+    word (speech-to-text misspellings). A tier is used only if it has one match.
+    """
+    req = _name_tokens(requested or "")
+    if not req:
+        return None
+    named = [(d, _name_tokens(d.name)) for d in doctors]
+
+    tiers = [
+        [d for d, toks in named if toks == req],
+        [d for d, toks in named if toks and all(w in toks for w in req)],
+        [
+            d for d, toks in named
+            if any(difflib.get_close_matches(w, toks, n=1, cutoff=0.8) for w in req)
+        ],
+    ]
+    for matches in tiers:
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None  # ambiguous: don't guess between doctors
+    return None
 
 # 1. TOOL DEFINITIONS (JSON Schema)
 APPOINTMENT_TOOLS_SCHEMA = [
@@ -184,9 +239,13 @@ class AppointmentToolkit:
 
     @staticmethod
     async def _find_doctor(session, doctor_name: str) -> Optional[Doctor]:
-        statement = select(Doctor).where(Doctor.name == doctor_name)
-        result = await session.execute(statement)
-        return result.scalars().first()
+        """Resolve a spoken doctor name ("smith", "Doctor Smith", "Dr Smyth") to one doctor."""
+        result = await session.execute(select(Doctor))
+        doctors = result.scalars().all()
+        doctor = _match_doctor_name(doctor_name, doctors)
+        if doctor is None:
+            logger.info(f"No unique doctor match for {doctor_name!r}")
+        return doctor
 
     @staticmethod
     async def _is_available(session, doctor: Doctor, requested_dt: datetime) -> Dict[str, Any]:
@@ -249,7 +308,8 @@ class AppointmentToolkit:
                     return json.dumps({"status": "error", "message": "Doctor not found."})
 
                 availability = await AppointmentToolkit._is_available(session, doctor, requested_dt)
-                return json.dumps(availability)
+                # Canonical name, so the agent doesn't repeat a misheard spelling.
+                return json.dumps({"doctor": doctor.name, **availability})
             
             # Use of generator requires handling the implicit fall-through if loop never runs (unlikely but type-safe)
             return json.dumps({"status": "error", "message": "Database session failed."})
@@ -293,7 +353,7 @@ class AppointmentToolkit:
                 try:
                     await session.commit()
                     # Refresh to get ID if needed, but return simple JSON
-                    return json.dumps({"status": "confirmed", "id": new_appt.id})
+                    return json.dumps({"status": "confirmed", "id": new_appt.id, "doctor": doctor.name})
                 except IntegrityError:
                     await session.rollback()
                     return json.dumps({"status": "failed", "reason": "Double Booking Detected! Slot was just taken."})
@@ -383,11 +443,21 @@ class AppointmentToolkit:
         logger.info(f"Listing available doctors for {target_date.isoformat()} specialization={specialization or 'any'}")
         try:
             async for session in get_session():
-                stmt = select(Doctor)
-                if specialization:
-                    stmt = stmt.where(Doctor.specialization == specialization)
-                result = await session.execute(stmt)
-                doctors = result.scalars().all()
+                result = await session.execute(select(Doctor))
+                all_doctors = result.scalars().all()
+                doctors = [
+                    d for d in all_doctors
+                    if not specialization or _specialty_matches(specialization, d.specialization)
+                ]
+                if specialization and not doctors:
+                    return json.dumps({
+                        "status": "success",
+                        "date": target_date.isoformat(),
+                        "available": [],
+                        "unavailable": [],
+                        "message": f"No doctors match the specialization '{specialization}'.",
+                        "known_specializations": sorted({d.specialization for d in all_doctors}),
+                    })
 
                 available: List[Dict[str, Any]] = []
                 unavailable: List[Dict[str, Any]] = []
@@ -543,18 +613,24 @@ class AppointmentToolkit:
         logger.info("Listing all doctors")
         try:
             async for session in get_session():
-                statement = select(Doctor)
-                if specialization:
-                    statement = statement.where(Doctor.specialization == specialization)
-                result = await session.execute(statement)
-                doctors = result.scalars().all()
+                result = await session.execute(select(Doctor))
+                all_doctors = result.scalars().all()
+                doctors = [
+                    d for d in all_doctors
+                    if not specialization or _specialty_matches(specialization, d.specialization)
+                ]
 
                 doctor_list = [{"name": d.name, "specialization": d.specialization} for d in doctors]
                 if not doctor_list:
+                    if not all_doctors:
+                        message = "No doctors are configured in the system."
+                    else:
+                        message = f"No doctors match the specialization '{specialization}'."
                     return json.dumps({
                         "status": "success",
                         "doctors": [],
-                        "message": "No doctors are configured in the system."
+                        "message": message,
+                        "known_specializations": sorted({d.specialization for d in all_doctors}),
                     })
                 return json.dumps({"status": "success", "doctors": doctor_list})
             return json.dumps({"status": "error", "message": "Database session failed."})
