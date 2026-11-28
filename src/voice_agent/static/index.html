@@ -400,7 +400,7 @@
                     playAudioQueue(data.media.payload);
                 } 
                 else if (data.event === 'clear') {
-                    nextStartTime = audioContext.currentTime; 
+                    stopAgentAudio();
                 }
                 else if (data.event === 'stt') {
                     addChatMessage('user', data.text);
@@ -448,6 +448,16 @@
 
     // --- AUDIO LOGIC ---
     let nextStartTime = 0;
+    const scheduledSources = new Set();  // agent audio queued or playing
+
+    // The caller interrupted: silence the agent now, including audio already scheduled.
+    function stopAgentAudio() {
+        for (const source of scheduledSources) {
+            try { source.stop(); } catch (e) {}
+        }
+        scheduledSources.clear();
+        nextStartTime = audioContext ? audioContext.currentTime : 0;
+    }
     
     function playAudioQueue(base64Data) {
         const binaryString = atob(base64Data);
@@ -468,6 +478,8 @@
         const currentTime = audioContext.currentTime;
         if (nextStartTime < currentTime) nextStartTime = currentTime;
         
+        scheduledSources.add(source);
+        source.onended = () => scheduledSources.delete(source);
         source.start(nextStartTime);
         nextStartTime += buffer.duration;
     }

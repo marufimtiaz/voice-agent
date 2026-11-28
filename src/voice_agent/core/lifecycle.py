@@ -32,7 +32,6 @@ class ServiceManager:
         
         # Reset Queues
         queues.clear_all_queues()
-        queues.interrupt_signal.clear()
         
         # UI Callbacks (optional, can be disabled)
         stt_ui_callback = self._make_stt_callback() if self.ui_enabled else None
@@ -80,7 +79,7 @@ class ServiceManager:
 
     async def stop_services(self):
         logger.debug("Shutting down AI Services...")
-        queues.interrupt_signal.set()
+        queues.generation += 1  # drop anything still in flight
         for task in self.tasks:
             task.cancel()
         

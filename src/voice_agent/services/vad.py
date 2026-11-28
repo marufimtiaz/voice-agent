@@ -9,7 +9,11 @@ from voice_agent.config import settings
 from voice_agent.core.queue_manager import AudioChunk, queues
 
 class VADService(BaseService):
-    def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue):
+    # Speech over the agent must last this long to cut it off, so a cough or an
+    # "mm-hm" doesn't.
+    BARGE_IN_SECONDS = 0.25
+
+    def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue, model: Any = None):
         super().__init__(name="VAD")
         self.input_queue = input_queue
         self.output_queue = output_queue
@@ -23,20 +27,23 @@ class VADService(BaseService):
         # 0.6s is a good balance for conversational pacing.
         self.silence_threshold_seconds = 0.6
         self.current_silence_windows = 0
+        self.speech_windows = 0              # speech windows in the current segment
+        self.started_over_agent = False      # segment began while the agent was talking
         
-        # Load Model (Same as before)
-        project_root = os.getcwd()
-        local_hub_dir = os.path.join(project_root, "models", "hub")
-        torch.hub.set_dir(local_hub_dir)
-        
-        result: Any = torch.hub.load(
-            repo_or_dir='snakers4/silero-vad',
-            model='silero_vad',
-            force_reload=False,
-            onnx=False,
-            trust_repo=True
-        )
-        self.model, utils = result
+        if model is None:
+            project_root = os.getcwd()
+            local_hub_dir = os.path.join(project_root, "models", "hub")
+            torch.hub.set_dir(local_hub_dir)
+
+            result: Any = torch.hub.load(
+                repo_or_dir='snakers4/silero-vad',
+                model='silero_vad',
+                force_reload=False,
+                onnx=False,
+                trust_repo=True
+            )
+            model, _utils = result
+        self.model = model
         self.threshold = 0.5
         
         # Window Calculation
@@ -47,6 +54,7 @@ class VADService(BaseService):
         # Limit = 0.6 / 0.032 = ~19 windows
         window_duration = self.window_size / settings.SAMPLE_RATE
         self.max_silence_windows = int(self.silence_threshold_seconds / window_duration)
+        self.barge_in_windows = max(1, round(self.BARGE_IN_SECONDS / window_duration))
 
     async def process(self):
         self.logger.debug(f"VAD Active. Pause Limit: {self.silence_threshold_seconds}s")
@@ -71,14 +79,15 @@ class VADService(BaseService):
                 if speech_prob > self.threshold:
                     # Reset silence counter because user is talking
                     self.current_silence_windows = 0
-                    
-                    # Barge-In Logic
-                    if queues.is_agent_speaking:
+                    if not self.speech_buffer:
+                        self.started_over_agent = queues.is_agent_speaking
+                    self.speech_windows += 1
+
+                    # Barge-in: the caller has kept talking over the agent.
+                    if queues.is_agent_speaking and self.speech_windows >= self.barge_in_windows:
                         self.logger.debug(f"⚡ Interrupt! (Prob: {speech_prob:.2f})")
-                        queues.interrupt_signal.set()
-                        queues.clear_audio_output()
-                        queues.is_agent_speaking = False
-                    
+                        await queues.interrupt()
+
                     self.speech_buffer.append(window)
                     
                 # --- SILENCE DETECTED ---
@@ -102,7 +111,13 @@ class VADService(BaseService):
                             final_speech = np.concatenate(self.speech_buffer[:cutoff])
                             
                             duration = len(final_speech) / settings.SAMPLE_RATE
-                            if duration > 0.2: # Min duration filter
+                            # Short sound made while the agent talked (and it still is): not a turn.
+                            # A quick "yes" overlapping the agent's last words still counts.
+                            backchannel = (self.started_over_agent and queues.is_agent_speaking
+                                           and self.speech_windows < self.barge_in_windows)
+                            if backchannel:
+                                self.logger.debug(f"Ignoring {duration:.2f}s of sound over the agent.")
+                            elif duration > 0.2: # Min duration filter
                                 await self.output_queue.put(AudioChunk(
                                     data=final_speech,
                                     sample_rate=settings.SAMPLE_RATE
@@ -113,5 +128,7 @@ class VADService(BaseService):
                             # Reset
                             self.speech_buffer = []
                             self.current_silence_windows = 0
+                            self.speech_windows = 0
+                            self.started_over_agent = False
 
             self.input_queue.task_done()

@@ -3,6 +3,7 @@ import json
 from datetime import date, datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple, Callable, Awaitable
 from voice_agent.services.base import BaseService
+from voice_agent.core.queue_manager import queues
 
 class BaseLLMService(BaseService):
     def __init__(
@@ -69,8 +70,13 @@ class BaseLLMService(BaseService):
         so the caller always hears a reply instead of silence.
         """
         self._acked_this_turn = False
+        self._turn_generation = queues.generation
         for _ in range(self.MAX_TOOL_STEPS):
             should_continue = await self._generate_step()
+            if self._turn_interrupted():
+                # The caller has moved on; their new words get a fresh turn.
+                self.logger.info("Caller interrupted; abandoning this reply.")
+                return
             if not should_continue:
                 return
         self.logger.warning(f"Tool step limit ({self.MAX_TOOL_STEPS}) reached; forcing a spoken answer.")
@@ -85,6 +91,8 @@ class BaseLLMService(BaseService):
             await self._generate_step(allow_tools=False)
         finally:
             self.messages = [m for m in self.messages if m is not nudge]
+        if self._turn_interrupted():
+            return
         last = self.messages[-1]
         if last.get("role") != "assistant" or not self._is_speakable(str(last.get("content") or "")):
             await self._send_response("Sorry, I couldn't finish that. Could you say it again?")
@@ -128,8 +136,15 @@ class BaseLLMService(BaseService):
             self.logger.warning(f"Speaking: {clean_text}")
             await self._send_response(clean_text)
 
+    def _turn_interrupted(self) -> bool:
+        """True once the caller has talked over the reply being generated."""
+        return queues.generation != getattr(self, "_turn_generation", queues.generation)
+
     async def _send_response(self, text: str) -> None:
-        """Send response to both TTS and UI queues."""
+        """Send response to both TTS and UI queues, unless the caller interrupted it."""
+        if self._turn_interrupted():
+            self.logger.debug(f"Not speaking interrupted reply: {text[:80]!r}")
+            return
         await self.output_queue.put(text)
         if self.ui_callback:
             await self.ui_callback(text)

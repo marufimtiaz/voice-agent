@@ -51,6 +51,8 @@ class TTSService(BaseService):
                 self.input_queue.task_done()
                 continue
             self.logger.debug(f"TTS Input: {text[:120]}")
+            # If the caller interrupts while this is synthesising, the audio is stale.
+            generation = queues.generation
                 
             # Run generation in thread
             start_time = time.perf_counter()
@@ -62,7 +64,7 @@ class TTSService(BaseService):
             duration_ms = (time.perf_counter() - start_time) * 1000
             
             if audio is not None:
-                chunk = AudioChunk(data=audio, sample_rate=sample_rate)
+                chunk = AudioChunk(data=audio, sample_rate=sample_rate, generation=generation)
                 
                 await self.output_queue.put(chunk)
                 self.logger.debug(f"TTS Generated ({duration_ms:.1f} ms, {len(audio)} samples)")

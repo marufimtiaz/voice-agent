@@ -32,7 +32,7 @@ class AudioOutputService(BaseService):
                     continue
 
                 if len(chunk.data) > 0:
-                    queues.is_agent_speaking = True
+                    queues.speaking_until = float("inf")  # until this chunk is written
                     
                     # Resample if needed
                     if chunk.sample_rate != self.output_sample_rate:
@@ -48,10 +48,9 @@ class AudioOutputService(BaseService):
                     try:
                         for i in range(0, len(audio_data), block_size):
                             # CHECK FOR INTERRUPT
-                            if queues.interrupt_signal.is_set():
+                            if chunk.generation != queues.generation:
                                 self.logger.debug("Playback Interrupted")
                                 stream.stop() # Stop hardware immediately
-                                queues.interrupt_signal.clear() # Reset signal
                                 break # Break the inner loop (stop current sentence)
                                 
                             await asyncio.sleep(0)
@@ -65,6 +64,6 @@ class AudioOutputService(BaseService):
                         stream.stop()
                         raise # Re-raise to let the task die
                         
-                    queues.is_agent_speaking = False
+                    queues.speaking_until = 0.0
                 
                 self.input_queue.task_done()

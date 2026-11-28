@@ -1,6 +1,7 @@
 import asyncio
 import json
 import base64
+import time
 from typing import Optional, TYPE_CHECKING
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
@@ -8,7 +9,7 @@ from voice_agent.core.logger import get_logger  # <--- Use your logger
 
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import queues, AudioChunk
-from voice_agent.utils.audio import resample_audio
+from voice_agent.utils.audio import float32_to_int16, resample_audio
 
 logger = get_logger("ConnectionManager")
 
@@ -16,6 +17,12 @@ if TYPE_CHECKING:
     from voice_agent.core.lifecycle import ServiceManager
 
 class ConnectionManager:
+    # Agent audio is sent at playback speed, at most this far ahead of what the
+    # caller has heard. The lead absorbs network jitter; on interrupt the browser
+    # is told to drop it.
+    PLAYBACK_LEAD_SECONDS = 0.5
+    SLICE_SAMPLES = 1600  # 0.1 s at 16 kHz
+
     def __init__(self):
         self.active_socket: WebSocket | None = None
         self.sender_task: asyncio.Task | None = None
@@ -71,11 +78,12 @@ class ConnectionManager:
 
             # 3. Purge Stale Audio & Data
             queues.clear_all_queues()
-            queues.interrupt_signal.clear()
-            queues.is_agent_speaking = False
+            queues.generation += 1  # anything still being generated belongs to the last call
+            queues.speaking_until = 0.0
 
             # 4. Register New
             self.active_socket = websocket
+            queues.on_interrupt = lambda: self._clear_browser_audio(websocket)
             self.sender_task = asyncio.create_task(self._outbound_loop(websocket))
             self.stt_task = asyncio.create_task(self._stt_loop(websocket))
             self.llm_task = asyncio.create_task(self._llm_loop(websocket))
@@ -96,6 +104,8 @@ class ConnectionManager:
                 if self.active_socket == websocket:
                     if self.sender_task: self.sender_task.cancel()
                     self.active_socket = None
+                    queues.on_interrupt = None
+                    queues.speaking_until = 0.0
                     queues.clear_all_queues()
 
     async def _process_incoming_message(self, message: str):
@@ -116,50 +126,58 @@ class ConnectionManager:
         elif event_type == "start":
             logger.debug(f"Stream Started: {data.get('streamSid')}")
 
+    async def _clear_browser_audio(self, websocket: WebSocket) -> None:
+        """Tell the browser to stop agent audio it has already been sent."""
+        if websocket.client_state.name != "CONNECTED":
+            return
+        try:
+            await websocket.send_json({"event": "clear"})
+        except Exception as e:
+            logger.debug(f"Couldn't send clear: {e}")
+
     async def _outbound_loop(self, websocket: WebSocket):
+        rate = settings.SAMPLE_RATE
         try:
             while True:
                 chunk: AudioChunk = await queues.audio_output.get()
-                
-                if queues.interrupt_signal.is_set():
-                    logger.debug("Outbound audio interrupted; clearing signal and dropping chunk.")
-                    queues.interrupt_signal.clear()
+                try:
+                    if chunk.generation != queues.generation:
+                        logger.debug("Dropping agent audio from before an interrupt.")
+                        continue
+
+                    if chunk.sample_rate != rate:
+                        audio_data = resample_audio(chunk.data, chunk.sample_rate, rate)
+                    else:
+                        audio_data = chunk.data
+                    audio_int16 = float32_to_int16(audio_data)
+
+                    for i in range(0, len(audio_int16), self.SLICE_SAMPLES):
+                        # Pace to playback speed instead of pushing the whole reply at once.
+                        ahead = queues.speaking_until - time.monotonic()
+                        if ahead > self.PLAYBACK_LEAD_SECONDS:
+                            await asyncio.sleep(ahead - self.PLAYBACK_LEAD_SECONDS)
+                        if chunk.generation != queues.generation:
+                            break  # interrupted
+                        if websocket.client_state.name != "CONNECTED":
+                            break
+
+                        slice_data = audio_int16[i : i + self.SLICE_SAMPLES]
+                        payload = base64.b64encode(slice_data.tobytes()).decode('utf-8')
+                        await websocket.send_text(json.dumps({
+                            "event": "media",
+                            "media": {"payload": payload}
+                        }))
+                        queues.speaking_until = (
+                            max(queues.speaking_until, time.monotonic()) + len(slice_data) / rate
+                        )
+                finally:
                     queues.audio_output.task_done()
-                    continue
 
-                queues.is_agent_speaking = True
-                
-                # Resample
-                if chunk.sample_rate != settings.SAMPLE_RATE:
-                    audio_data = resample_audio(chunk.data, chunk.sample_rate, settings.SAMPLE_RATE)
-                else:
-                    audio_data = chunk.data
-
-                # Stream Slices
-                audio_int16 = (audio_data * 32767).astype(np.int16)
-                chunk_size = 3200 
-                
-                for i in range(0, len(audio_int16), chunk_size):
-                    if queues.interrupt_signal.is_set(): break
-                    if websocket.client_state.name != "CONNECTED": break
-
-                    slice_data = audio_int16[i : i + chunk_size]
-                    payload = base64.b64encode(slice_data.tobytes()).decode('utf-8')
-                    
-                    await websocket.send_text(json.dumps({
-                        "event": "media",
-                        "media": {"payload": payload}
-                    }))
-                    await asyncio.sleep(0)
-                
-                queues.is_agent_speaking = False
-                queues.audio_output.task_done()
-                
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error(f"Outbound Stream Error: {e}")
-            queues.is_agent_speaking = False
+            queues.speaking_until = 0.0
 
     async def _stt_loop(self, websocket: WebSocket):
         """Send STT results to the client."""
@@ -227,4 +245,5 @@ class ConnectionManager:
                     pass
                 self.active_socket = None
 
+            queues.on_interrupt = None
             queues.clear_all_queues()
