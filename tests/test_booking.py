@@ -164,3 +164,49 @@ async def test_exception_without_hours_keeps_the_weekly_schedule(db):
 
     assert [d["name"] for d in listed["available"]] == ["Dr. Smith"]
     assert check["status"] == "available"
+
+
+# --- Finding a caller's own appointments ------------------------------------
+
+async def find_mine(name="Ann Lee", phone=PHONE):
+    return await call("find_my_appointments", patient_name=name, patient_phone=phone)
+
+
+async def test_find_my_appointments_lists_upcoming_bookings_for_that_caller(db):
+    await book(at(MON, 14))
+    await book(at(MON, 10))
+    await book(at(next_weekday(1), 11), doctor="Dr. House")
+    await book(at(MON, 11), name="Bob Ray", phone="555-010-3000")
+
+    result = await find_mine(name=" ann  LEE", phone="(555) 010-2000")
+
+    assert result["status"] == "success"
+    assert [(a["doctor"], a["start_time"]) for a in result["appointments"]] == sorted(
+        [("Dr. Smith", at(MON, 10)), ("Dr. Smith", at(MON, 14)), ("Dr. House", at(next_weekday(1), 11))],
+        key=lambda pair: pair[1],
+    )
+    assert "Bob Ray" not in str(result)
+
+
+async def test_find_my_appointments_skips_cancelled_and_past_bookings(db):
+    await book(at(MON, 10))
+    await cancel(at(MON, 10))
+    await add_row(Appointment(
+        doctor_id=await doctor_id("Dr. Smith"), patient_name="Ann Lee", patient_phone="5550102000",
+        start_time=datetime.combine(date.today() - timedelta(days=3), time(10)), status="scheduled",
+    ))
+
+    result = await find_mine()
+
+    assert result["appointments"] == []
+
+
+async def test_find_my_appointments_needs_the_matching_phone_number(db):
+    await book(at(MON, 10))
+
+    wrong_phone = await find_mine(phone="555-999-9999")
+    no_phone = await find_mine(phone="")
+
+    assert wrong_phone["appointments"] == []
+    assert no_phone["status"] == "error"
+    assert "Ann Lee" not in str(wrong_phone) and at(MON, 10) not in str(wrong_phone)

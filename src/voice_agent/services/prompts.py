@@ -9,6 +9,7 @@ RECEPTIONIST_SYSTEM_PROMPT = (
     "Ask for whatever is missing. Before booking, read back the doctor, day, time, name and phone number and get a yes. "
     "Never reveal other patients' names or details. "
     "Always use the cancel or reschedule tool with the details the caller gives; the tool checks them. "
+    "When callers ask about their own appointments, use find_my_appointments with their full name and phone number. "
     "Never say which name or phone number is on file for an appointment. "
     "Don't invent hospital policies or instructions. "
     "After getting tool results, answer the user's actual question clearly. "

@@ -203,6 +203,21 @@ APPOINTMENT_TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "find_my_appointments",
+            "description": "List the caller's own upcoming appointments (doctor and time). Requires the patient's full name and the phone number used when booking.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "patient_name": {"type": "string", "description": "Full name of the patient"},
+                    "patient_phone": {"type": "string", "description": "Patient's phone number, as given by the caller"}
+                },
+                "required": ["patient_name", "patient_phone"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "reschedule_appointment",
             "description": "Reschedule an existing appointment to a new quarter-hour time. Requires the patient's full name and the phone number used when booking.",
             "parameters": {
@@ -684,6 +699,42 @@ class AppointmentToolkit:
             return json.dumps({"status": "error", "message": "System error rescheduling appointment."})
 
     @staticmethod
+    async def find_my_appointments(patient_name: str, patient_phone: str) -> str:
+        """The caller's upcoming scheduled appointments, matched on name and phone.
+
+        A wrong name or phone just gives an empty list, the same as having no
+        bookings, so callers can't probe for other people's appointments.
+        """
+        logger.info("Finding a caller's appointments")
+        phone = _normalize_phone(patient_phone)
+        if phone is None:
+            return json.dumps({"status": "error", "message": "The phone number used for the booking is required."})
+        if not patient_name.strip():
+            return json.dumps({"status": "error", "message": "The patient's full name is required."})
+        try:
+            async for session in get_session():
+                result = await session.execute(
+                    select(Appointment, Doctor)
+                    .join(Doctor, Appointment.doctor_id == Doctor.id)  # type: ignore[arg-type]
+                    .where(
+                        Appointment.patient_phone == phone,
+                        Appointment.status == "scheduled",
+                        Appointment.start_time >= datetime.now(),
+                    )
+                    .order_by(Appointment.start_time)  # type: ignore[arg-type]
+                )
+                payload = [
+                    {"doctor": doctor.name, "start_time": appointment.start_time.isoformat()}
+                    for appointment, doctor in result.all()
+                    if _same_person(appointment.patient_name, patient_name)
+                ]
+                return json.dumps({"status": "success", "appointments": payload})
+            return json.dumps({"status": "error", "message": "Database session failed."})
+        except Exception as e:
+            logger.error(f"DB Error: {e}")
+            return json.dumps({"status": "error", "message": "System error finding appointments."})
+
+    @staticmethod
     async def list_doctors_by_specialization(specialization: Optional[str]) -> str:
         logger.info("Listing all doctors")
         try:
@@ -791,6 +842,12 @@ class AppointmentToolkit:
             if not isinstance(d_name, str) or not isinstance(d_time, str) or not isinstance(p_name, str):
                 return json.dumps({"error": "Invalid arguments for cancel_appointment"})
             return await AppointmentToolkit.cancel_appointment(d_name, d_time, p_name, _phone_arg(args_dict))
+
+        elif tool_name == "find_my_appointments":
+            p_name = args_dict.get("patient_name")
+            if not isinstance(p_name, str):
+                return json.dumps({"error": "Invalid arguments for find_my_appointments"})
+            return await AppointmentToolkit.find_my_appointments(p_name, _phone_arg(args_dict))
 
         elif tool_name == "reschedule_appointment":
             d_name = args_dict.get("doctor_name")

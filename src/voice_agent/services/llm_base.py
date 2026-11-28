@@ -367,6 +367,24 @@ class BaseLLMService(BaseService):
                 return "I found appointments, but I couldn't read the times."
             return "I have appointments at " + ", ".join(times[:5]) + "."
 
+        if tool_name == "find_my_appointments":
+            if status != "success":
+                return "I couldn't look up your appointments."
+            appointments = data.get("appointments") or []
+            if not appointments:
+                return "I couldn't find any upcoming appointments for that name and phone number."
+            spoken = []
+            for a in appointments[:5]:
+                try:
+                    when = datetime.fromisoformat(a.get("start_time", ""))
+                except ValueError:
+                    continue
+                spoken.append(f"{a.get('doctor', 'a doctor')} {self._format_date_label(when.date().isoformat())} "
+                              f"at {self._format_time(when.strftime('%H:%M'))}")
+            if not spoken:
+                return "I found your appointments, but I couldn't read the times."
+            return "You have an appointment with " + ", and with ".join(spoken) + "."
+
         if tool_name == "get_doctor_schedule":
             schedule = data.get("schedule") or []
             exceptions = data.get("exceptions") or []
