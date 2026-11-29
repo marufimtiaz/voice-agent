@@ -1,0 +1,89 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Chivo+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  .screen { border-radius: var(--radius); overflow: hidden; background:#0F1A1F; color:#D7E3E8;
+            font-family:'Chivo Mono',monospace; padding:16px 18px 18px; display:grid; gap:14px; }
+  .top { display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#7C9099; }
+  .top b { color:#D7E3E8; font-weight:500; }
+  .state { display:flex; align-items:center; gap:8px; }
+  .state i { width:8px; height:8px; border-radius:50%; background:#56C8F0; box-shadow:0 0 8px #56C8F0; }
+  .end { font:500 12px 'Chivo Mono'; color:#F07A6A; background:transparent; border:1px solid #F07A6A66; border-radius:6px; padding:5px 10px; }
+
+  .monitor { display:grid; grid-template-columns:1fr 138px; gap:14px; }
+  .lane { border-top:1px solid #23343B; padding-top:4px; }
+  .lane label { font-size:11px; color:#7C9099; }
+  svg.w { display:block; width:100%; height:58px; }
+  .read { display:flex; flex-direction:column; justify-content:space-between; }
+  .num { border-left:3px solid; padding-left:9px; }
+  .num big { display:block; font-size:22px; line-height:1.05; }
+  .num small { font-size:10px; color:#7C9099; }
+
+  .lower { display:grid; grid-template-columns: 1fr 1.25fr; gap:16px; border-top:1px solid #23343B; padding-top:12px; }
+  .captions { font-family:'Atkinson Hyperlegible',sans-serif; display:flex; flex-direction:column; gap:12px; }
+  .captions .who { display:block; font-family:'Chivo Mono'; font-size:10.5px; color:#7C9099; margin-bottom:2px; }
+  .captions .you { color:#9FB3BB; font-size:14px; line-height:1.4; }
+  .captions .agent { font-size:17px; line-height:1.4; }
+  .tool { font-family:'Chivo Mono',monospace; font-size:11px; color:#E8C35A; line-height:1.5; border-left:2px solid #E8C35A55; padding-left:8px; }
+  .tool span { color:#7C9099; }
+
+  .sched h4 { margin:0 0 8px; font-weight:500; font-size:12px; display:flex; justify-content:space-between; }
+  .sched h4 span { color:#7C9099; }
+  table { width:100%; border-collapse:separate; border-spacing:3px; font-size:10.5px; }
+  th { text-align:left; font-weight:400; color:#9FB3BB; padding:0 3px 3px; }
+  th i { display:inline-block; width:10px; height:2px; vertical-align:middle; margin-right:5px; }
+  td.t { color:#5E727A; width:38px; }
+  td.s { height:19px; border-radius:3px; box-shadow:inset 0 0 0 1px #24363D; }
+  td.off { box-shadow:none; background:repeating-linear-gradient(135deg,#14232A 0 3px,#0F1A1F 3px 6px); }
+  td.taken { background:#24363D; box-shadow:none; }
+  td.checking { box-shadow:inset 0 0 0 1.5px #E8C35A; background:#E8C35A14; }
+  td.new { background:#5EE0A0; color:#0F1A1F; font-weight:500; padding-left:5px; box-shadow:0 0 10px #5EE0A055; }
+  .legend { display:flex; gap:14px; margin-top:8px; font-size:10px; color:#7C9099; }
+  .legend em { font-style:normal; display:inline-block; width:10px; height:8px; border-radius:2px; vertical-align:-1px; margin-right:5px; }
+</style></head>
+<body>
+<div class="screen">
+  <div class="top">
+    <span><b>St. Brigid's front desk</b>&nbsp;&nbsp;call 01:42</span>
+    <span class="state"><i></i>Receptionist speaking</span>
+    <button class="end">End call</button>
+  </div>
+
+  <div class="monitor">
+    <div>
+      <div class="lane"><label>You</label>
+        <svg class="w" viewBox="0 0 400 58" preserveAspectRatio="none"><polyline fill="none" stroke="#5EE0A0" stroke-width="1.6" points="0,29 30,29 36,16 42,42 48,20 54,38 60,29 150,29 156,10 162,48 168,18 174,42 180,24 186,34 192,29 400,29"/></svg></div>
+      <div class="lane"><label>Receptionist</label>
+        <svg class="w" viewBox="0 0 400 58" preserveAspectRatio="none"><polyline fill="none" stroke="#56C8F0" stroke-width="1.6" points="0,29 70,29 76,18 82,40 88,14 94,44 100,22 106,36 112,20 118,38 124,25 130,33 138,29 156,29 230,29 236,16 242,42 248,12 254,46 260,20 266,38 272,22 278,36 284,26 290,32 296,28 302,30 310,24 316,34 322,27 328,31 336,29"/><line x1="156" y1="3" x2="156" y2="55" stroke="#F07A6A" stroke-dasharray="3 3"/><text x="96" y="12" fill="#F07A6A" font-size="9.5" font-family="Chivo Mono">cut off ▸</text></svg></div>
+    </div>
+    <div class="read">
+      <div class="num" style="border-color:#5EE0A0"><big>212 ms</big><small>to transcribe</small></div>
+      <div class="num" style="border-color:#E8C35A"><big>1.4 s</big><small>to think</small></div>
+      <div class="num" style="border-color:#F07A6A"><big>0.29 s</big><small>to stop when cut off</small></div>
+    </div>
+  </div>
+
+  <div class="lower">
+    <div class="captions">
+      <div class="you"><span class="who">You</span>Book me with Dr. Smith on Monday at ten. Ann Lee, 555 010 2000.</div>
+      <div class="tool">book_appointment <span>Dr. Smith · Mon 10:00</span><br>→ confirmed <span>· 41 ms</span></div>
+      <div class="agent"><span class="who">Receptionist</span>You're booked with Dr. Smith on Monday at 10:00.</div>
+    </div>
+    <div class="sched">
+      <h4>Monday 30 November <span>15-min slots</span></h4>
+      <table>
+        <tr><th></th><th><i style="background:#F2A0C4"></i>Smith</th><th><i style="background:#B9A6F5"></i>Jones</th><th><i style="background:#F5B97A"></i>House</th></tr>
+        <tr><td class="t">09:30</td><td class="s taken"></td><td class="s"></td><td class="s off"></td></tr>
+        <tr><td class="t">09:45</td><td class="s taken"></td><td class="s taken"></td><td class="s off"></td></tr>
+        <tr><td class="t">10:00</td><td class="s new">booked now</td><td class="s"></td><td class="s off"></td></tr>
+        <tr><td class="t">10:15</td><td class="s checking"></td><td class="s"></td><td class="s off"></td></tr>
+        <tr><td class="t">10:30</td><td class="s"></td><td class="s"></td><td class="s off"></td></tr>
+        <tr><td class="t">10:45</td><td class="s"></td><td class="s taken"></td><td class="s off"></td></tr>
+        <tr><td class="t">11:00</td><td class="s"></td><td class="s"></td><td class="s off"></td></tr>
+      </table>
+      <div class="legend"><span><em style="background:#24363D"></em>taken</span><span><em style="box-shadow:inset 0 0 0 1.5px #E8C35A"></em>being checked</span><span><em style="background:repeating-linear-gradient(135deg,#24363D 0 3px,#0F1A1F 3px 6px)"></em>not working</span></div>
+    </div>
+  </div>
+</div>
+</body></html>
