@@ -53,6 +53,8 @@ export class Downsampler {
     return acc;
   }
 
+  // Returns the output samples for this input. The returned array is a view of
+  // a buffer the next call reuses: copy it out before pushing again.
   push(input) {
     if (this.len + input.length > this.buf.length) {
       const grown = new Float32Array(this.len + input.length + 1024);
@@ -84,7 +86,7 @@ export class Downsampler {
       pos -= drop;
     }
     this.pos = pos;
-    return out.slice(0, n);
+    return out.subarray(0, n);
   }
 }
 
@@ -409,7 +411,7 @@ function median3(x, n) {
 const MU = 0.5; // NLMS step, divided per bin by the reference power across all partitions
 const PROPORTION_FLOOR = 0.1; // smallest share of the step a partition gets, re the largest
 const DOUBLE_TALK = 2; // error above 2x the expected residual echo: the caller is talking
-const DOUBLE_TALK_TIMEOUT_S = 2; // that long without adapting: assume the room changed
+const DOUBLE_TALK_TIMEOUT_S = 1; // that long without adapting: assume the room changed
 const RESIDUAL_SMOOTHING = 0.1;
 // Residual/echo ratio (-10 dB) at which the filter counts as converged and double
 // talk starts to freeze it. At -6 dB the block-to-block spread of a half-trained
@@ -426,6 +428,12 @@ const HEADROOM_MS = 32;
 const ALIGN_MIN_MS = 16;
 const ALIGN_MAX_MS = 96;
 const ERLE_WINDOW_S = 1;
+// The readout goes to null (a dash) after this long with no block to measure
+// (the agent silent, or every block taken for double talk)...
+const ERLE_STALE_S = 1;
+// ...and as soon as adaptation has been frozen by double talk this long, since
+// a frozen filter may be one that no longer fits the room.
+const ERLE_FREEZE_HOLD_S = 0.5;
 
 // Acoustic echo canceller: a partitioned-block frequency-domain NLMS filter
 // (overlap-save, the multidelay kind Speex's MDF uses) on a coarsely pre-delayed
@@ -434,7 +442,8 @@ const ERLE_WINDOW_S = 1;
 // - The output lags the input by `latency` samples (two blocks: one to fill a
 //   block, one for the suppressor's overlap-add).
 // - Double talk is Geigel-style on block energies: once the filter has converged,
-//   a block whose error exceeds 2x the expected residual echo freezes adaptation.
+//   a block whose error exceeds 2x the expected residual echo freezes adaptation
+//   (with a 1 s timeout, below).
 // - The suppressor's gain per bin is max(0.1, 1 - 1.5 R/|E|^2), smoothed, where
 //   R = residual ratio x |Y|^2 estimates the echo left after the filter.
 //
@@ -453,8 +462,19 @@ const ERLE_WINDOW_S = 1;
 //   echo never crosses 2x, so the filter adapted on them. It compares against the
 //   expected residual echo instead. That rule would freeze an empty filter
 //   forever (Y = 0 makes every block look like double talk), so it only applies
-//   once the filter is trusted (residual below -10 dB), and 2 s without adapting
-//   drops the trust so the filter can follow a room that changed.
+//   once the filter is trusted (residual below -10 dB). 1 s without adapting
+//   resets the residual estimate to 1, so the rule loosens to "error above 2x the
+//   whole echo estimate": a path that got 6 dB quieter or louder (the visitor
+//   changed the volume) passes it and the filter relearns in ~2-3 s, while a
+//   caller 6 dB over the echo still doesn't. Left at its converged value, the
+//   residual let one adapting block per timeout through, and recovery took ~10 s.
+//   Dropping trust instead (back to no detection at all) let a long double talk
+//   train the filter on the caller: in one measured case the linear ERLE took
+//   ~4 s to come back after the caller stopped, vs ~2.5 s.
+// - Readout: erleDb is the linear filter's ERLE (mic vs filter error, before the
+//   suppressor), not mic vs output: the suppressor also removes non-echo, so
+//   mic vs output overstated it by ~10 dB, beyond what the echo-to-noise ratio
+//   allows. totalReductionDb keeps mic vs output for tests.
 // - `latency` isn't in the plan's interface: callers need it to line the output
 //   up with the input.
 export class EchoCanceller {
@@ -474,6 +494,8 @@ export class EchoCanceller {
     this.alignMax = ms(ALIGN_MAX_MS);
     this.eps = this.P * M * SILENT_REF;
     this.dtTimeout = Math.round((DOUBLE_TALK_TIMEOUT_S * sampleRate) / N);
+    this.erleStale = Math.round((ERLE_STALE_S * sampleRate) / N);
+    this.erleFreezeHold = Math.round((ERLE_FREEZE_HOLD_S * sampleRate) / N);
 
     this.refLine = new Float32Array(ms(ESTIMATOR_MAX_DELAY_MS) + N);
     this.micBlock = new Float32Array(N);
@@ -512,6 +534,8 @@ export class EchoCanceller {
     const erleBlocks = Math.round((ERLE_WINDOW_S * sampleRate) / N);
     this.erleMic = new Float64Array(erleBlocks);
     this.erleOut = new Float64Array(erleBlocks);
+    this.linMic = new Float64Array(erleBlocks);
+    this.linErr = new Float64Array(erleBlocks);
     this.reset();
   }
 
@@ -519,10 +543,22 @@ export class EchoCanceller {
     return 2 * this.N;
   }
 
-  // Echo return loss enhancement in dB over the last second of blocks where the
-  // agent was audible and the caller wasn't, or null before the first such block.
+  // The adaptive filter's echo return loss enhancement in dB: mic energy over
+  // the filter's error energy (before the residual suppressor), over the last
+  // second of measured blocks. A block is measured when the agent is audible and
+  // double talk isn't detected; until the filter is first trusted, double talk
+  // can't be detected, so a caller talking then is measured too. null (shown as
+  // a dash) before the first measured block, for a second after the last one,
+  // once double talk has frozen the filter for half a second, and after the
+  // filter is reset or realigned.
   get erleDb() {
     return this._erle;
+  }
+
+  // Mic over output energy (filter and suppressor together) on the same blocks,
+  // for tests; unlike erleDb it keeps its last value. null before the first.
+  get totalReductionDb() {
+    return this._total;
   }
 
   reset() {
@@ -553,7 +589,7 @@ export class EchoCanceller {
     this.outW = this.N;
     this.prevMicE = 0;
     this.prevCounts = false;
-    this._erle = null;
+    this._total = null;
   }
 
   resetFilter() {
@@ -564,10 +600,18 @@ export class EchoCanceller {
     this.residual = 1;
     this.trusted = false;
     this.dtRun = 0;
-    // The ERLE window restarts with the filter: blocks measured on the old one say
-    // nothing about the new one. erleDb keeps its last value until the next update.
+    // The ERLE windows restart with the filter: blocks measured on the old one
+    // say nothing about the new one.
     this.erleN = 0;
     this.erleHead = 0;
+    this.clearLinearErle();
+  }
+
+  clearLinearErle() {
+    this.linN = 0;
+    this.linHead = 0;
+    this.linIdle = 0;
+    this._erle = null;
   }
 
   // Returns the output for this input. The returned array is reused by the next call.
@@ -660,16 +704,38 @@ export class EchoCanceller {
         if (this.residual < TRUSTED_BELOW) this.trusted = true;
         this.dtRun = 0;
       } else if (++this.dtRun >= this.dtTimeout) {
-        this.trusted = false;
+        // Frozen this long: perhaps the room changed rather than a caller
+        // talking. Loosen the rule (see the class comment); trust stays.
+        this.residual = 1;
         this.dtRun = 0;
       }
     }
 
+    const counts = refActive && !doubleTalk;
+    if (counts) this.updateLinearErle(micE, errE);
+    else if (++this.linIdle >= this.erleStale || this.dtRun >= this.erleFreezeHold) this.clearLinearErle();
+
     const outE = this.suppress();
     // The block just emitted is the previous mic block.
     if (this.prevCounts) this.updateErle(this.prevMicE, outE);
-    this.prevCounts = refActive && !doubleTalk;
+    this.prevCounts = counts;
     this.prevMicE = micE;
+  }
+
+  updateLinearErle(micE, errE) {
+    const len = this.linMic.length;
+    this.linMic[this.linHead] = micE;
+    this.linErr[this.linHead] = errE;
+    this.linHead = (this.linHead + 1) % len;
+    if (this.linN < len) this.linN++;
+    this.linIdle = 0;
+    let m = 0;
+    let e = 0;
+    for (let i = 0; i < this.linN; i++) {
+      m += this.linMic[i];
+      e += this.linErr[i];
+    }
+    if (m > 0) this._erle = 10 * Math.log10(m / Math.max(e, 1e-20));
   }
 
   // Constrained NLMS update of every partition from the error block.
@@ -800,6 +866,6 @@ export class EchoCanceller {
       m += this.erleMic[i];
       o += this.erleOut[i];
     }
-    if (m > 0) this._erle = 10 * Math.log10(m / Math.max(o, 1e-20));
+    if (m > 0) this._total = 10 * Math.log10(m / Math.max(o, 1e-20));
   }
 }

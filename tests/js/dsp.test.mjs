@@ -39,7 +39,8 @@ function sine(n, freq, rate, amp = 0.5) {
 function downsampleInBlocks(signal, fromRate, block = 128) {
   const ds = new Downsampler(fromRate, 16000);
   const parts = [];
-  for (let i = 0; i < signal.length; i += block) parts.push(ds.push(signal.subarray(i, i + block)));
+  // push() reuses its result buffer, so each block's output is copied out.
+  for (let i = 0; i < signal.length; i += block) parts.push(ds.push(signal.subarray(i, i + block)).slice());
   const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
   let o = 0;
   for (const p of parts) {
@@ -193,4 +194,14 @@ test('echo_gate_reset_forgets_coupling_and_reference_history', () => {
   // With no reference history, a frame with silent reference passes untouched.
   const out = gate.process(new Float32Array(512).fill(0.2), new Float32Array(512));
   assert.equal(out[0], new Float32Array([0.2])[0]);
+});
+
+test('downsampler_push_reuses_its_output_buffer', () => {
+  // It runs every render quantum on the audio thread: no allocation per call.
+  const ds = new Downsampler(48000, 16000);
+  const block = new Float32Array(128).fill(0.25);
+  const a = ds.push(block);
+  const b = ds.push(block);
+  assert.ok(a.length > 0 && b.length > 0);
+  assert.equal(a.buffer, b.buffer);
 });

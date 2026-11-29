@@ -5,7 +5,8 @@
 // Two modes, switched by a {type: 'mode', aec} message (or processorOptions.aec):
 // - 'ours': our EchoCanceller removes the echo first (the mic is captured with
 //   the browser's echo cancellation off), then the echo gate catches what's
-//   left. Posts {type: 'erle', db} at most every ERLE_INTERVAL_S.
+//   left. Posts {type: 'erle', db} (the filter's linear ERLE, null when there's
+//   nothing to measure) at most every ERLE_INTERVAL_S.
 // - 'browser': the browser cancels the echo; only the gate runs (M1).
 import { Downsampler, EchoCanceller, EchoGate, floatToInt16, rms } from './dsp.js';
 
