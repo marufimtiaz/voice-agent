@@ -36,6 +36,10 @@ class QueueManager:
     # older generation are stale and get dropped instead of spoken.
     generation: int = 0
 
+    # Bumped when a new call connects. Unlike `generation` (which an interrupt also
+    # bumps), it tells a turn from the previous call apart from an interrupted one.
+    call_id: int = 0
+
     # time.monotonic() at which the audio already sent to the caller finishes playing.
     speaking_until: float = 0.0
 

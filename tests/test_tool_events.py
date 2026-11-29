@@ -42,3 +42,16 @@ def test_list_appointments_summary_counts_booked():
 def test_available_doctors_focuses_the_date_only():
     e = ev("list_available_doctors", {"date": "2026-11-30"}, {"status": "success", "date": "2026-11-30", "available": []})
     assert e["focus"] == {"date": "2026-11-30", "doctor": None, "time": None}
+
+
+def test_list_appointments_counts_only_scheduled_as_booked():
+    rows = [{"start_time": "x", "status": "scheduled"}] * 2 + [{"start_time": "y", "status": "cancelled"}] * 3
+    e = ev("list_appointments", {"doctor_name": "smith", "date": "2026-11-30"},
+           {"status": "success", "doctor": "Dr. Smith", "appointments": rows})
+    assert e["summary"] == "→ 2 booked"
+
+
+def test_list_appointments_with_a_status_filter_names_that_status():
+    e = ev("list_appointments", {"doctor_name": "smith", "date": "2026-11-30", "status": "cancelled"},
+           {"status": "success", "doctor": "Dr. Smith", "appointments": [{"start_time": "y", "status": "cancelled"}] * 2})
+    assert e["summary"] == "→ 2 cancelled"

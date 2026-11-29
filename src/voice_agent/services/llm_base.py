@@ -77,14 +77,16 @@ class BaseLLMService(BaseService):
         """
         self._acked_this_turn = False
         self._turn_generation = queues.generation
+        self._turn_call = queues.call_id
         self._turn_started = time.monotonic()
         self._answer_timed = False
         queues.emit({"event": "turn", "phase": "thinking"})
         try:
             await self._reason()
         finally:
-            # Always, even for an abandoned or failed turn, so the page never stays "thinking".
-            queues.emit({"event": "turn", "phase": "done"})
+            # Always, even for an abandoned or failed turn, so the page never stays
+            # "thinking" -- unless the call itself has ended: then it isn't this page.
+            self._emit_for_this_call({"event": "turn", "phase": "done"})
 
     async def _reason(self) -> None:
         """The body of one caller turn; see _reasoning_loop."""
@@ -174,12 +176,20 @@ class BaseLLMService(BaseService):
         """Run a tool and tell the browser about it; returns the tool's JSON result.
 
         The event goes out even if the caller has interrupted this turn: a booking
-        may already have been made, and the schedule must show it."""
+        may already have been made, and the schedule must show it. It does not go
+        out if the call has ended: the next caller must not see this one's details."""
         started = time.monotonic()
         result_json = await AppointmentToolkit.execute_tool(name, args)
         ms = (time.monotonic() - started) * 1000
-        queues.emit(build_tool_event(name, args, result_json, ms))
+        self._emit_for_this_call(build_tool_event(name, args, result_json, ms))
         return result_json
+
+    def _emit_for_this_call(self, event: dict[str, Any]) -> None:
+        """Emit a UI event only if the call this turn started in is still the current one."""
+        if queues.call_id == getattr(self, "_turn_call", queues.call_id):
+            queues.emit(event)
+        else:
+            self.logger.debug(f"Dropping {event.get('event')} event from a call that has ended.")
 
     def _clean_text(self, text: str) -> str:
         """Remove unwanted characters from text."""

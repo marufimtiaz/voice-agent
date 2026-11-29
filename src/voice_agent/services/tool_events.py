@@ -104,6 +104,16 @@ def _schedule_summary(args: dict[str, Any], result: dict[str, Any]) -> str:
     return f"→ off {weekday}"
 
 
+def _appointments_summary(args: dict[str, Any], result: dict[str, Any]) -> str:
+    """'→ 4 booked' counts scheduled rows only: unfiltered, the tool also returns
+    cancelled ones. With a status filter the rows all have that status, so name it."""
+    rows = [a for a in result.get("appointments") or [] if isinstance(a, dict)]
+    wanted = args.get("status")
+    if isinstance(wanted, str) and wanted and wanted != "scheduled":
+        return f"→ {sum(1 for a in rows if a.get('status') == wanted)} {wanted}"
+    return f"→ {sum(1 for a in rows if a.get('status') == 'scheduled')} booked"
+
+
 def _summary(name: str, args: dict[str, Any], result: dict[str, Any], status: str) -> str:
     """A short human line for the tool call. Counts only: no patient details."""
     if status in ("error", "unknown"):
@@ -113,7 +123,7 @@ def _summary(name: str, args: dict[str, Any], result: dict[str, Any], status: st
         return f"→ failed: {result['reason']}"
     if status == "success":
         if name == "list_appointments":
-            return f"→ {len(result.get('appointments') or [])} booked"
+            return _appointments_summary(args, result)
         if name == "list_available_doctors":
             return f"→ {len(result.get('available') or [])} available"
         if name in ("list_doctors", "list_doctors_by_specialization"):

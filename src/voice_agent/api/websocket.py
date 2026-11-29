@@ -72,6 +72,7 @@ class ConnectionManager:
             # 3. Purge Stale Audio & Data
             queues.clear_all_queues()
             queues.generation += 1  # anything still being generated belongs to the last call
+            queues.call_id += 1  # and its tool and turn events must not reach this caller
             queues.speaking_until = 0.0
 
             # 4. Register New

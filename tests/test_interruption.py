@@ -296,3 +296,40 @@ async def test_interrupt_reports_time_from_speech_over_agent(vad):
     await hear(vad, 0.6)
 
     assert len(sent) == 1 and isinstance(sent[0], int) and sent[0] >= 0
+
+
+async def test_turn_from_an_ended_call_sends_nothing_to_the_next_caller(monkeypatch):
+    """A turn still looking something up when the caller hangs up must not show its
+    tool event (the previous caller's name and phone) or its turn events to the next caller."""
+    from tests.conftest import FakeBrowser
+    from voice_agent.services.tools import AppointmentToolkit
+
+    release = asyncio.Event()
+
+    async def slow_tool(name, args):
+        await release.wait()
+        return '{"status": "confirmed", "id": 1, "doctor": "Dr. Smith"}'
+
+    monkeypatch.setattr(AppointmentToolkit, "execute_tool", staticmethod(slow_tool))
+    llm = ToolCallingLLM(tool=("book_appointment", {"doctor_name": "Dr. Smith",
+                                                    "date_time": "2030-01-07T10:00:00",
+                                                    "patient_name": "Ann Lee",
+                                                    "patient_phone": "555-010-2000"}))
+    llm._append_user_message("Book it")
+    turn = asyncio.create_task(llm._reasoning_loop())
+    await asyncio.sleep(0.01)  # caller A's turn is now waiting on the tool
+
+    browser = FakeBrowser()  # caller B connects
+    manager = ConnectionManager()
+    connection = asyncio.create_task(manager.handle_connection(browser))
+    await asyncio.sleep(0.01)
+
+    release.set()
+    await asyncio.wait_for(turn, 2)
+    await asyncio.sleep(0.05)
+
+    sent = [m["event"] for _, m in browser.events if m["event"] != "media"]
+    assert "tool" not in sent and "turn" not in sent
+    await browser.incoming.put(None)
+    await asyncio.wait_for(connection, 2)
+    await manager.shutdown()
