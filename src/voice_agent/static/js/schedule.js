@@ -62,3 +62,15 @@ export async function firstWorkingDay(fetchDay, startIso, maxDays = 7) {
   }
   return day;
 }
+
+// Where to set a scroller's scrollTop so a cell is in view, or null if it
+// already is. cellTop is the cell's offset within the scroller's content,
+// viewTop the current scrollTop; a sticky header covers the top headerHeight
+// px of the view. A cell that has to move lands a third of the way down the
+// visible body.
+export function scrollTargetFor(cellTop, cellHeight, viewTop, viewHeight, headerHeight) {
+  const visibleTop = viewTop + headerHeight;
+  const visibleBottom = viewTop + viewHeight;
+  if (cellTop >= visibleTop && cellTop + cellHeight <= visibleBottom) return null;
+  return Math.max(0, cellTop - headerHeight - (viewHeight - headerHeight) / 3);
+}

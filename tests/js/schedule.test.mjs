@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildRows, firstWorkingDay, slotState } from '../../src/voice_agent/static/js/schedule.js';
+import { buildRows, firstWorkingDay, scrollTargetFor, slotState } from '../../src/voice_agent/static/js/schedule.js';
 
 const day = (date, doctors) => ({ date, slot_minutes: 15, doctors });
 
@@ -67,4 +67,27 @@ test('first_working_day_gives_up_after_max_days', async () => {
   const found = await firstWorkingDay(fetchDay, '2026-11-29', 3);
   assert.equal(n, 3);
   assert.equal(found.date, '2026-12-01');
+});
+
+test('scrollTargetFor leaves a fully visible cell alone', () => {
+  // view shows content 100..500, header covers the top 30
+  assert.equal(scrollTargetFor(200, 20, 100, 400, 30), null);
+});
+
+test('scrollTargetFor scrolls a cell below the view to a third of the way down', () => {
+  // visible body height 370, so the cell should sit 123.33 below the header
+  const target = scrollTargetFor(900, 20, 100, 400, 30);
+  assert.ok(Math.abs(target - (900 - 30 - 370 / 3)) < 1e-9);
+});
+
+test('scrollTargetFor treats a cell hidden under the sticky header as out of view', () => {
+  assert.notEqual(scrollTargetFor(110, 20, 100, 400, 30), null);
+});
+
+test('scrollTargetFor treats a partly clipped cell as out of view', () => {
+  assert.notEqual(scrollTargetFor(490, 20, 100, 400, 30), null);
+});
+
+test('scrollTargetFor never returns a negative target', () => {
+  assert.equal(scrollTargetFor(40, 20, 300, 400, 30), 0);
 });

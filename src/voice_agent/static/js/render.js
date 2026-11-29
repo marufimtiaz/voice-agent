@@ -1,7 +1,7 @@
 // DOM rendering for the call page. Every server-sent string goes in through
 // textContent, never innerHTML.
 import { agentState } from './state.js';
-import { buildRows, slotState } from './schedule.js';
+import { buildRows, scrollTargetFor, slotState } from './schedule.js';
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = [
@@ -258,6 +258,7 @@ export function renderSchedule(el, day, marks) {
 
   const body = make('tbody');
   let focusCell = null;
+  let newCell = null;
   for (const time of rows) {
     const tr = make('tr');
     const th = make('th', 'time', time);
@@ -269,6 +270,7 @@ export function renderSchedule(el, day, marks) {
       if (state === 'new') td.textContent = 'booked now';
       else if (state !== 'free') td.append(make('span', 'vh', SLOT_WORDS[state]));
       if (state === 'checking') focusCell = td;
+      else if (state === 'new') newCell = td;
       tr.append(td);
     }
     body.append(tr);
@@ -276,10 +278,32 @@ export function renderSchedule(el, day, marks) {
   table.append(body);
   el.replaceChildren(table);
 
-  // Bring the checked slot into view inside the grid's own scroller only, so
-  // the page itself never scrolls (on phones the grid doesn't scroll at all).
-  if (focusCell && el.scrollHeight > el.clientHeight) {
-    const top = focusCell.offsetTop - el.clientHeight / 2;
-    el.scrollTop = Math.max(0, top);
+  // Bring the checked (else the newly booked) slot into view inside the grid's
+  // own scroller only, so the page itself never scrolls (on phones the grid
+  // doesn't scroll at all). Only when the target changes, so a re-draw of the
+  // same day doesn't pull the grid back after the visitor scrolled it.
+  const target = focusCell || newCell;
+  const key = target ? `${day.date}|${focusCell ? 'focus' : 'new'}|${target.cellIndex}|${target.parentNode.rowIndex}` : null;
+  if (key !== lastScrollKey) {
+    lastScrollKey = key;
+    if (target && el.scrollHeight > el.clientHeight) scrollCellIntoView(el, target);
   }
+}
+
+let lastScrollKey = null;
+
+function scrollCellIntoView(el, cell) {
+  const box = cell.getBoundingClientRect();
+  const cellTop = box.top - el.getBoundingClientRect().top + el.scrollTop;
+  const header = el.querySelector('thead');
+  const top = scrollTargetFor(
+    cellTop,
+    box.height,
+    el.scrollTop,
+    el.clientHeight,
+    header ? header.getBoundingClientRect().height : 0,
+  );
+  if (top === null) return;
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el.scrollTo({ top, behavior: calm ? 'instant' : 'smooth' });
 }
