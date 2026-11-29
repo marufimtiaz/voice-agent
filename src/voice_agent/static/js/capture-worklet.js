@@ -21,13 +21,13 @@ class CaptureProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs) {
-    const mic = inputs[0]?.[0];
-    if (!mic || mic.length === 0) return true;
+    // Either input may be empty (no source connected yet): treat it as silence
+    // so the frame stream and the mic/ref alignment never pause.
+    let mic = inputs[0]?.[0];
     let ref = inputs[1]?.[0];
-    if (!ref || ref.length !== mic.length) {
-      if (this.silence.length !== mic.length) this.silence = new Float32Array(mic.length);
-      ref = this.silence;
-    }
+    const n = mic?.length || ref?.length || 128;
+    if (!mic || mic.length !== n) mic = this.silenceOf(n);
+    if (!ref || ref.length !== n) ref = this.silenceOf(n);
     // Same input length and rate, so both downsamplers yield the same count.
     const m = this.micDown.push(mic);
     const r = this.refDown.push(ref);
@@ -40,6 +40,11 @@ class CaptureProcessor extends AudioWorkletProcessor {
       }
     }
     return true;
+  }
+
+  silenceOf(n) {
+    if (this.silence.length !== n) this.silence = new Float32Array(n);
+    return this.silence;
   }
 
   emit() {

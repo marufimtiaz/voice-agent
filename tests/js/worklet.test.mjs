@@ -67,3 +67,18 @@ test('worklet reports levels at most every 50 ms', () => {
   assert.ok(levels.length > 0 && levels.length <= 20, `levels ${levels.length}`);
   assert.ok(levels.every((l) => l.mic >= 0 && l.ref === 0));
 });
+
+test('worklet treats an empty mic input as silence and keeps producing frames', () => {
+  const proc = makeProcessor();
+  const ref = tone(300, 1);
+  for (let off = 0; off + BLOCK <= ref.length; off += BLOCK) {
+    globalThis.currentTime = off / SAMPLE_RATE;
+    const inputs = [[], [ref.subarray(off, off + BLOCK)]];
+    assert.equal(proc.process(inputs, [[new Float32Array(BLOCK)]]), true);
+  }
+  assert.equal(proc.port.posted.filter((m) => m.type === 'frame').length, 31);
+  // Both inputs empty still advance the stream.
+  const p2 = makeProcessor();
+  for (let i = 0; i < 64; i++) p2.process([[], []], [[new Float32Array(BLOCK)]]);
+  assert.equal(p2.port.posted.filter((m) => m.type === 'frame').length, 5);
+});
