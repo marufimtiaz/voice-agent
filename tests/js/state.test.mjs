@@ -107,6 +107,15 @@ test('tool_confirmed_and_rescheduled_mark_booked_now', () => {
   assert.deepEqual(s.bookedNow, ['2026-12-01|Dr A|10:00', '2026-12-02|Dr B|11:15']);
 });
 
+test('tool_cancelled_withdraws_booked_now_for_that_slot', () => {
+  let s = run([tool({ status: 'confirmed' })]);
+  s = run([tool({ name: 'cancel_appointment', status: 'cancelled', changed: true,
+    focus: { date: '2026-12-01', doctor: 'Dr B', time: '10:00' } })], s);
+  assert.deepEqual(s.bookedNow, ['2026-12-01|Dr A|10:00'], 'another slot: kept');
+  s = run([tool({ name: 'cancel_appointment', status: 'cancelled', changed: true })], s);
+  assert.deepEqual(s.bookedNow, []);
+});
+
 test('tool_confirmed_without_time_or_other_status_does_not_mark', () => {
   const s = run([
     tool({ status: 'confirmed', focus: { date: '2026-12-01', doctor: 'Dr A', time: null } }),

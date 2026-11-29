@@ -40,17 +40,25 @@ let aecMode = 'ours'; // our echo canceller, or the browser's
 const days = new Map(); // date -> /api/schedule payload
 let scheduleError = null; // date whose fetch failed
 
+const requests = new Map(); // date -> number of the latest fetch for it
+
+// Fetches a day; `latest` is false if a newer fetch of the same date was sent
+// meanwhile. Only the latest is stored: an older response may predate a booking
+// or cancellation, and "booked now" depends on what the fetched day says.
 async function fetchDay(date) {
+  const n = (requests.get(date) ?? 0) + 1;
+  requests.set(date, n);
   const res = await fetch(`/api/schedule?date=${encodeURIComponent(date)}`);
   if (!res.ok) throw new Error(`schedule ${date}: HTTP ${res.status}`);
   const day = await res.json();
-  days.set(day.date, day);
-  return day;
+  const latest = requests.get(date) === n;
+  if (latest) days.set(day.date, day);
+  return { day, latest };
 }
 
 async function loadDay(date) {
   try {
-    await fetchDay(date);
+    if (!(await fetchDay(date)).latest) return; // the newer fetch will draw
     if (scheduleError === date) scheduleError = null;
   } catch (err) {
     console.error(err);
@@ -149,7 +157,7 @@ window.__voiceAgent = { dispatch };
 
 renderState(state);
 renderAecToggle(els.aecToggle, aecMode);
-firstWorkingDay(fetchDay, todayIso())
+firstWorkingDay(async (date) => (await fetchDay(date)).day, todayIso())
   .then((day) => {
     // A tool event may already have moved the schedule; don't override it.
     if (!state.scheduleDate) dispatch({ event: 'show_date', date: day.date });

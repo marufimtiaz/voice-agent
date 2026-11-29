@@ -32,10 +32,14 @@ export function buildRows(day) {
 }
 
 // Priority: off, then new (booked this call), then checking (current focus), then taken.
+// 'new' needs the booking in the fetched day too: one made this call and then
+// cancelled or moved shows as free once the day is refetched.
 export function slotState(day, doctorName, time, { focus = null, bookedNow = [] } = {}) {
   const doctor = day.doctors.find((d) => d.name === doctorName);
   if (!doctor || !inHours(doctor, time)) return 'off';
-  if (bookedNow.includes(bookedKey(day.date, doctorName, time))) return 'new';
+  if (doctor.booked.includes(time) && bookedNow.includes(bookedKey(day.date, doctorName, time))) {
+    return 'new';
+  }
   if (
     focus &&
     focus.date === day.date &&
@@ -45,6 +49,14 @@ export function slotState(day, doctorName, time, { focus = null, bookedNow = [] 
     return 'checking';
   }
   return doctor.booked.includes(time) ? 'taken' : 'free';
+}
+
+// True when the focus is a slot drawn as a cell of its own: a time the focused
+// doctor works that day. Otherwise (no time, or the doctor is off then) the
+// grid outlines the doctor's column header instead.
+export function focusInGrid(day, focus) {
+  if (!focus?.time || focus.date !== day.date) return false;
+  return slotState(day, focus.doctor, focus.time) !== 'off';
 }
 
 export function addDays(iso, n) {

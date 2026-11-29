@@ -67,6 +67,11 @@ function reduceTool(state, ev) {
   if ((ev.status === 'confirmed' || ev.status === 'rescheduled') && focus?.time) {
     const key = bookedKey(focus.date, focus.doctor, focus.time);
     if (!state.bookedNow.includes(key)) next.bookedNow = [...state.bookedNow, key];
+  } else if (ev.status === 'cancelled' && focus?.time) {
+    // A slot booked this call and cancelled again isn't "booked now" any more.
+    // (A reschedule's old slot goes when the refetch no longer has it booked.)
+    const key = bookedKey(focus.date, focus.doctor, focus.time);
+    if (state.bookedNow.includes(key)) next.bookedNow = state.bookedNow.filter((k) => k !== key);
   }
   return next;
 }

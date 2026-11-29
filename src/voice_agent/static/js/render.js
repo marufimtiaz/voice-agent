@@ -1,7 +1,7 @@
 // DOM rendering for the call page. Every server-sent string goes in through
 // textContent, never innerHTML.
 import { agentState } from './state.js';
-import { buildRows, scrollTargetFor, slotState } from './schedule.js';
+import { buildRows, focusInGrid, scrollTargetFor, slotState } from './schedule.js';
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = [
@@ -255,7 +255,7 @@ export function renderSchedule(el, day, marks) {
     return;
   }
   const focus = marks.focus?.date === day.date ? marks.focus : null;
-  const focusInGrid = focus?.time && rows.includes(focus.time);
+  const focusCell = focus ? focusInGrid(day, focus) : false;
 
   const table = make('table', 'slots');
   const headRow = make('tr');
@@ -265,14 +265,14 @@ export function renderSchedule(el, day, marks) {
     th.scope = 'col';
     th.title = doctor.specialization ? `${doctor.name}, ${doctor.specialization}` : doctor.name;
     th.append(make('i', 'swatch'), shortName(doctor.name));
-    if (focus && focus.doctor === doctor.name && !focusInGrid) th.classList.add('focus');
+    if (focus && focus.doctor === doctor.name && !focusCell) th.classList.add('focus');
     headRow.append(th);
   }
   table.append(make('thead'));
   table.tHead.append(headRow);
 
   const body = make('tbody');
-  let focusCell = null;
+  let checkingCell = null;
   let newCell = null;
   for (const time of rows) {
     const tr = make('tr');
@@ -284,7 +284,7 @@ export function renderSchedule(el, day, marks) {
       const td = make('td', `slot ${state}`);
       if (state === 'new') td.textContent = 'booked now';
       else if (state !== 'free') td.append(make('span', 'vh', SLOT_WORDS[state]));
-      if (state === 'checking') focusCell = td;
+      if (state === 'checking') checkingCell = td;
       else if (state === 'new') newCell = td;
       tr.append(td);
     }
@@ -297,8 +297,8 @@ export function renderSchedule(el, day, marks) {
   // own scroller only, so the page itself never scrolls (on phones the grid
   // doesn't scroll at all). Only when the target changes, so a re-draw of the
   // same day doesn't pull the grid back after the visitor scrolled it.
-  const target = focusCell || newCell;
-  const key = target ? `${day.date}|${focusCell ? 'focus' : 'new'}|${target.cellIndex}|${target.parentNode.rowIndex}` : null;
+  const target = checkingCell || newCell;
+  const key = target ? `${day.date}|${checkingCell ? 'focus' : 'new'}|${target.cellIndex}|${target.parentNode.rowIndex}` : null;
   if (key !== lastScrollKey) {
     lastScrollKey = key;
     if (target && el.scrollHeight > el.clientHeight) scrollCellIntoView(el, target);

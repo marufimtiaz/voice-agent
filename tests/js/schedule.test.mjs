@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildRows, firstWorkingDay, scrollTargetFor, slotState } from '../../src/voice_agent/static/js/schedule.js';
+import { buildRows, firstWorkingDay, focusInGrid, scrollTargetFor, slotState } from '../../src/voice_agent/static/js/schedule.js';
 
 const day = (date, doctors) => ({ date, slot_minutes: 15, doctors });
 
@@ -42,6 +42,36 @@ test('test_slot_states', () => {
   // booked during the call: new wins over taken
   const bookedNow = ['2026-12-01|Dr A|09:15'];
   assert.equal(slotState(DAY, 'Dr A', '09:15', { focus: null, bookedNow }), 'new');
+});
+
+test('booked_now_shows_only_while_the_database_has_the_booking', () => {
+  // Booked this call, then cancelled (or moved away by a reschedule): after the
+  // refetch the slot is free in the database, so it's free on the grid too.
+  const bookedNow = ['2026-12-01|Dr A|09:00'];
+  assert.equal(slotState(DAY, 'Dr A', '09:00', { focus: null, bookedNow }), 'free');
+  const focus = { date: '2026-12-01', doctor: 'Dr A', time: '09:00' };
+  assert.equal(slotState(DAY, 'Dr A', '09:00', { focus, bookedNow }), 'checking');
+});
+
+test('rescheduling_a_slot_booked_this_call_leaves_only_the_new_one_marked', () => {
+  // Booked 09:00 this call, then moved to 09:45: both keys are in bookedNow, but
+  // the refetched day has only 09:45 booked.
+  const moved = day('2026-12-01', [{ name: 'Dr A', hours: ['09:00', '10:00'], booked: ['09:45'] }]);
+  const bookedNow = ['2026-12-01|Dr A|09:00', '2026-12-01|Dr A|09:45'];
+  assert.equal(slotState(moved, 'Dr A', '09:00', { bookedNow }), 'free');
+  assert.equal(slotState(moved, 'Dr A', '09:45', { bookedNow }), 'new');
+});
+
+test('focus_on_a_slot_the_doctor_does_not_work_is_not_in_the_grid', () => {
+  // Dr B starts at 09:30; 09:00 is a row (Dr A works it) but Dr B's cell is off,
+  // so the outline goes on Dr B's column header instead.
+  assert.equal(focusInGrid(DAY, { date: '2026-12-01', doctor: 'Dr B', time: '09:00' }), false);
+  assert.equal(focusInGrid(DAY, { date: '2026-12-01', doctor: 'Dr B', time: '09:30' }), true);
+  assert.equal(focusInGrid(DAY, { date: '2026-12-01', doctor: 'Dr A', time: null }), false);
+  assert.equal(focusInGrid(DAY, null), false);
+  // A day off: no hours at all.
+  const off = day('2026-12-01', [{ name: 'Dr A', hours: ['09:00', '10:00'], booked: [] }, { name: 'Dr C', hours: null, booked: [] }]);
+  assert.equal(focusInGrid(off, { date: '2026-12-01', doctor: 'Dr C', time: '09:00' }), false);
 });
 
 test('test_first_working_day_skips_sunday', async () => {
