@@ -120,6 +120,9 @@ export function reduce(state, ev) {
       return state;
     case 'tool':
       return reduceTool(state, ev);
+    case 'erle':
+      // The worklet's measured echo removal; null while it isn't measuring.
+      return { ...state, readouts: { ...state.readouts, erle: ev.db ?? null } };
     case 'interrupt':
       return {
         ...state,

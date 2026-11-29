@@ -4,6 +4,7 @@ import { Call } from './call.js';
 import { initialState, reduce } from './state.js';
 import { addDays, firstWorkingDay } from './schedule.js';
 import {
+  renderAecToggle,
   renderLog,
   renderReadouts,
   renderSchedule,
@@ -17,6 +18,7 @@ const $ = (id) => document.getElementById(id);
 
 const els = {
   callButton: $('callButton'),
+  aecToggle: $('aecToggle'),
   log: $('log'),
   scheduleDate: $('scheduleDate'),
   scheduleGrid: $('scheduleGrid'),
@@ -34,6 +36,7 @@ const traces = {
 
 let state = initialState();
 let call = null;
+let aecMode = 'ours'; // our echo canceller, or the browser's
 const days = new Map(); // date -> /api/schedule payload
 let scheduleError = null; // date whose fetch failed
 
@@ -122,8 +125,15 @@ els.callButton.addEventListener('click', () => {
     call?.end();
     return;
   }
-  call = new Call({ dispatch, onLevels, onCut: () => traces.agent.markCut() });
+  call = new Call({ dispatch, onLevels, onCut: () => traces.agent.markCut(), aecMode });
   call.start();
+});
+
+// Works before a call too: the next call starts with the chosen canceller.
+els.aecToggle.addEventListener('click', () => {
+  aecMode = aecMode === 'ours' ? 'browser' : 'ours';
+  renderAecToggle(els.aecToggle, aecMode);
+  call?.setAecMode(aecMode);
 });
 
 els.prev.addEventListener('click', () => step(-1));
@@ -132,6 +142,7 @@ els.next.addEventListener('click', () => step(1));
 window.__voiceAgent = { dispatch };
 
 renderState(state);
+renderAecToggle(els.aecToggle, aecMode);
 firstWorkingDay(fetchDay, todayIso())
   .then((day) => {
     // A tool event may already have moved the schedule; don't override it.

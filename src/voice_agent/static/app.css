@@ -173,7 +173,7 @@ button {
 
 .monitor {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 10rem;
+  grid-template-columns: minmax(0, 1fr) 12rem;
   gap: 14px 22px;
 }
 
@@ -208,7 +208,14 @@ button {
   background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat;
 }
 
+.monitor-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .readouts {
+  flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -236,6 +243,44 @@ button {
 .readout-label {
   font-size: var(--fs-label);
   color: var(--dim);
+}
+
+/* Echo canceller switch: both options visible, the one in use lit. */
+.aec-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border: 1px solid var(--rule-2);
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: var(--fs-label);
+  text-align: left;
+  transition: border-color 120ms ease;
+}
+.aec-toggle:hover { border-color: var(--dim); }
+
+.aec-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.aec-option::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--dim);
+}
+.aec-toggle[aria-pressed='true'] .aec-ours,
+.aec-toggle[aria-pressed='false'] .aec-browser { color: var(--ink); }
+.aec-toggle[aria-pressed='true'] .aec-ours::before,
+.aec-toggle[aria-pressed='false'] .aec-browser::before {
+  background: var(--agent);
+  box-shadow: 0 0 6px var(--agent);
 }
 
 /* ---------- Lower panels ---------- */
@@ -526,6 +571,14 @@ button {
   .readout { flex: 1 1 0; min-width: 0; padding-left: 7px; }
   .readout-value { font-size: 1.0625rem; }
   .readout-label { line-height: 1.3; }
+
+  .aec-toggle {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    min-height: 40px;
+    align-items: center;
+  }
 
   .lower {
     display: flex;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   dayHeading,
+  formatDb,
   formatClock,
   formatMs,
   stateLabel,
@@ -17,6 +18,12 @@ test('readouts_show_ms_under_a_second_and_seconds_above', () => {
   assert.equal(formatMs(999), '999 ms');
   assert.equal(formatMs(1400), '1.4 s');
   assert.equal(formatMs(12345), '12.3 s');
+});
+
+test('erle_readout_is_whole_db_or_a_dash', () => {
+  assert.equal(formatDb(null), '— dB');
+  assert.equal(formatDb(23.46), '23 dB');
+  assert.equal(formatDb(-1.6), '-2 dB');
 });
 
 test('timer_is_mm_ss', () => {

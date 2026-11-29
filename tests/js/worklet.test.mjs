@@ -82,3 +82,142 @@ test('worklet treats an empty mic input as silence and keeps producing frames', 
   for (let i = 0; i < 64; i++) p2.process([[], []], [[new Float32Array(BLOCK)]]);
   assert.equal(p2.port.posted.filter((m) => m.type === 'frame').length, 5);
 });
+
+// ---------- Echo cancellation mode ----------
+
+// Deterministic PRNG (mulberry32), as in aec.test.mjs.
+function prng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function meanSquare(x, from = 0, to = x.length) {
+  let s = 0;
+  for (let i = from; i < to; i++) s += x[i] * x[i];
+  return s / (to - from);
+}
+
+// Speech-like noise at 48 kHz: low-pass-tilted noise in syllables of 80-330 ms
+// with random loudness and some pauses, so the delay estimator has an envelope
+// to lock on to.
+function speechLike(seconds, level, seed) {
+  const rand = prng(seed);
+  const n = Math.round(seconds * SAMPLE_RATE);
+  const out = new Float32Array(n);
+  let i = 0;
+  let tilt = 0;
+  while (i < n) {
+    const len = Math.round((0.08 + 0.25 * rand()) * SAMPLE_RATE);
+    const amp = rand() < 0.15 ? 0 : 0.3 + 0.7 * rand();
+    for (let k = 0; k < len && i < n; k++) {
+      tilt = 0.9 * tilt + (rand() * 2 - 1);
+      out[i++] = amp * Math.sin((Math.PI * k) / len) * tilt;
+    }
+  }
+  const scale = level / Math.sqrt(meanSquare(out));
+  for (let k = 0; k < n; k++) out[k] *= scale;
+  return out;
+}
+
+// The speaker heard at the mic: a direct path 60 ms late and a few reflections.
+const ECHO_PATH = [
+  [0.06, 0.5],
+  [0.071, -0.2],
+  [0.083, 0.12],
+  [0.102, -0.07],
+  [0.13, 0.04],
+];
+
+function echoOf(ref) {
+  const mic = new Float32Array(ref.length);
+  for (const [delay, gain] of ECHO_PATH) {
+    const d = Math.round(delay * SAMPLE_RATE);
+    for (let t = d; t < ref.length; t++) mic[t] += gain * ref[t - d];
+  }
+  return mic;
+}
+
+function setMode(proc, aec) {
+  proc.port.onmessage({ data: { type: 'mode', aec } });
+}
+
+// Mean square of the frames' samples from `fromSec` on (frames are 32 ms at 16 kHz).
+function frameEnergy(frames, fromSec) {
+  const first = Math.ceil((fromSec * 16000) / 512);
+  let s = 0;
+  let n = 0;
+  for (const f of frames.slice(first)) {
+    const x = int16ToFloat(new Int16Array(f.pcm));
+    for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+    n += x.length;
+  }
+  return s / n;
+}
+
+test('test_worklet_ours_mode_reduces_echo', () => {
+  const ref = speechLike(4, 0.1, 1);
+  const mic = echoOf(ref);
+  const proc = makeProcessor();
+  setMode(proc, 'ours');
+  const frames = run(proc, mic, ref);
+  const micE = meanSquare(mic, 2 * SAMPLE_RATE);
+  const outE = frameEnergy(frames, 2);
+  const db = 10 * Math.log10(micE / outE);
+  assert.ok(db >= 18, `echo reduced by ${db.toFixed(1)} dB`);
+});
+
+test('test_worklet_ours_mode_passes_a_quiet_caller_over_the_echo', () => {
+  // The case our canceller is for: on speakers, a caller 10 dB below the echo.
+  // The gate alone (browser mode, here with no browser canceller in front) can't
+  // separate them: it passes the echo along with the caller, or attenuates both.
+  // With the echo cancelled first, what's left is the caller.
+  const ref = speechLike(5, 0.1, 2);
+  const echo = echoOf(ref);
+  const from = 3 * SAMPLE_RATE;
+  const caller = new Float32Array(ref.length);
+  caller.set(speechLike(2, Math.sqrt(meanSquare(echo, from) / 10), 3), from);
+  const mic = echo.map((v, i) => v + caller[i]);
+  const callerE = meanSquare(caller, from);
+
+  const levelDb = (mode) => {
+    const proc = makeProcessor();
+    setMode(proc, mode);
+    const frames = run(proc, mic, ref);
+    return 10 * Math.log10(frameEnergy(frames, 3.1) / callerE);
+  };
+  const ours = levelDb('ours');
+  const browser = levelDb('browser');
+  assert.ok(Math.abs(ours) < 3, `ours: output ${ours.toFixed(1)} dB re the caller`);
+  assert.ok(Math.abs(browser) > 6, `browser: output ${browser.toFixed(1)} dB re the caller`);
+});
+
+test('test_worklet_posts_erle_in_ours_mode_only', () => {
+  const ref = speechLike(3, 0.1, 4);
+  const mic = echoOf(ref);
+
+  const browser = makeProcessor();
+  setMode(browser, 'browser');
+  run(browser, mic, ref);
+  assert.equal(browser.port.posted.filter((m) => m.type === 'erle').length, 0);
+
+  const ours = makeProcessor();
+  setMode(ours, 'ours');
+  run(ours, mic, ref);
+  const erle = ours.port.posted.filter((m) => m.type === 'erle');
+  // At most one every 250 ms: no more than 12 in 3 s.
+  assert.ok(erle.length > 0 && erle.length <= 12, `erle posts ${erle.length}`);
+  const last = erle[erle.length - 1].db;
+  assert.ok(typeof last === 'number' && last > 10, `last erle ${last}`);
+
+  // Switching back to the browser's canceller stops the posts.
+  const before = ours.port.posted.length;
+  setMode(ours, 'browser');
+  run(ours, mic, ref);
+  assert.equal(ours.port.posted.slice(before).filter((m) => m.type === 'erle').length, 0);
+});

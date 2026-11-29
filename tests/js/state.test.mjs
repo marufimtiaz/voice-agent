@@ -172,3 +172,16 @@ test('test_line_busy_close_maps_to_error', () => {
   assert.equal(lineBusyReason(1006), 'connection_lost');
   assert.equal(lineBusyReason(1000), 'connection_lost');
 });
+
+test('test_erle_action_sets_readout', () => {
+  let s = initialState();
+  assert.equal(s.readouts.erle, null);
+  s = reduce(s, { event: 'erle', db: 23.4 });
+  assert.equal(s.readouts.erle, 23.4);
+  // Unmeasured (the browser's canceller is on): back to a dash.
+  s = reduce(s, { event: 'erle', db: null });
+  assert.equal(s.readouts.erle, null);
+  // A new call starts unmeasured.
+  s = reduce(reduce(s, { event: 'erle', db: 20 }), { event: 'call', phase: 'connecting' });
+  assert.equal(s.readouts.erle, null);
+});

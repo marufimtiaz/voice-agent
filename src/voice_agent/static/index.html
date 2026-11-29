@@ -35,24 +35,30 @@
         <canvas id="traceAgent" aria-hidden="true"></canvas>
       </figure>
     </div>
-    <dl class="readouts" aria-label="Measured timings">
-      <div class="readout readout-stt" id="readoutStt">
-        <dt class="readout-label">to transcribe</dt>
-        <dd class="readout-value">—</dd>
-      </div>
-      <div class="readout readout-llm" id="readoutLlm">
-        <dt class="readout-label">to answer</dt>
-        <dd class="readout-value">—</dd>
-      </div>
-      <div class="readout readout-stop" id="readoutStop">
-        <dt class="readout-label">to stop when cut off</dt>
-        <dd class="readout-value">—</dd>
-      </div>
-      <div class="readout readout-erle" id="readoutErle" hidden>
-        <dt class="readout-label">echo removed</dt>
-        <dd class="readout-value">—</dd>
-      </div>
-    </dl>
+    <div class="monitor-side">
+      <dl class="readouts" aria-label="Measurements">
+        <div class="readout readout-stt" id="readoutStt">
+          <dt class="readout-label">to transcribe</dt>
+          <dd class="readout-value">—</dd>
+        </div>
+        <div class="readout readout-llm" id="readoutLlm">
+          <dt class="readout-label">to answer</dt>
+          <dd class="readout-value">—</dd>
+        </div>
+        <div class="readout readout-stop" id="readoutStop">
+          <dt class="readout-label">to stop when cut off</dt>
+          <dd class="readout-value">—</dd>
+        </div>
+        <div class="readout readout-erle" id="readoutErle">
+          <dt class="readout-label">echo removed</dt>
+          <dd class="readout-value">— dB</dd>
+        </div>
+      </dl>
+      <button type="button" id="aecToggle" class="aec-toggle" aria-pressed="true" aria-label="Our echo canceller">
+        <span class="aec-option aec-ours">Our echo canceller</span>
+        <span class="aec-option aec-browser">Browser's echo canceller</span>
+      </button>
+    </div>
   </section>
 
   <main class="lower">

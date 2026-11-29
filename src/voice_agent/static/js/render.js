@@ -42,6 +42,10 @@ export function formatMs(ms) {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
+export function formatDb(db) {
+  return db == null ? '— dB' : `${Math.round(db)} dB`;
+}
+
 export function formatClock(ms) {
   const total = Math.floor(ms / 1000);
   const mm = String(Math.floor(total / 60)).padStart(2, '0');
@@ -163,13 +167,23 @@ export function renderLog(el, log, { error = null } = {}) {
 
 // ---------- Readouts ----------
 
-const READOUT_IDS = { stt: 'readoutStt', llm: 'readoutLlm', stop: 'readoutStop' };
+const READOUTS = {
+  stt: ['readoutStt', formatMs],
+  llm: ['readoutLlm', formatMs],
+  stop: ['readoutStop', formatMs],
+  erle: ['readoutErle', formatDb],
+};
 
 export function renderReadouts(state) {
-  for (const [key, id] of Object.entries(READOUT_IDS)) {
+  for (const [key, [id, format]] of Object.entries(READOUTS)) {
     const value = document.querySelector(`#${id} .readout-value`);
-    if (value) value.textContent = formatMs(state.readouts[key]);
+    if (value) value.textContent = format(state.readouts[key]);
   }
+}
+
+// The echo canceller switch: pressed while our canceller is on.
+export function renderAecToggle(button, mode) {
+  button.setAttribute('aria-pressed', String(mode === 'ours'));
 }
 
 // ---------- Top bar ----------

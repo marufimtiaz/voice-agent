@@ -21,6 +21,18 @@ export function micErrorReason(err) {
   }
 }
 
+// Capture constraints for an echo canceller mode: 'ours' (our EchoCanceller in
+// the worklet) needs the browser's off, since two cancellers fight each other.
+export function micConstraints(mode) {
+  return {
+    audio: {
+      echoCancellation: mode === 'browser',
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  };
+}
+
 // Int16 PCM (host order, little-endian on every target) -> base64.
 export function encodePcm(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -43,8 +55,9 @@ export function decodePcm(b64) {
 
 export class Call {
   // onLevels receives { caller } or { agent }: an RMS level (0..1) each time
-  // one is measured. onCut fires when the server cuts the agent off.
-  constructor({ dispatch, onLevels = () => {}, onCut = () => {} }) {
+  // one is measured. onCut fires when the server cuts the agent off. aecMode is
+  // the echo canceller to start with: 'ours' or 'browser' (see setAecMode).
+  constructor({ dispatch, onLevels = () => {}, onCut = () => {}, aecMode = 'ours' }) {
     this.dispatch = dispatch;
     this.onLevels = onLevels;
     this.onCut = onCut;
@@ -55,6 +68,7 @@ export class Call {
     this.playing = false;
     this.audioBlocked = false;
     this.meterFrame = null;
+    this.aecMode = aecMode;
     this.resume = this.resume.bind(this);
   }
 
@@ -74,10 +88,9 @@ export class Call {
     ctx.onstatechange = () => this.showResume();
     this.resumeButton?.addEventListener('click', this.resume);
 
+    const mode = this.aecMode;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      this.stream = await navigator.mediaDevices.getUserMedia(micConstraints(mode));
     } catch (err) {
       console.warn('getUserMedia failed:', err);
       this.end(micErrorReason(err));
@@ -98,9 +111,64 @@ export class Call {
     }
     if (this.ended) return;
 
-    this.buildGraph();
-    this.openSocket();
-    this.meterAgent();
+    try {
+      this.buildGraph();
+      this.openSocket();
+      this.meterAgent();
+    } catch (err) {
+      console.error('Setting up the call failed:', err);
+      this.end('connection_lost');
+      return;
+    }
+    // Switched while the permission prompt was open.
+    if (this.aecMode !== mode) this.applyMicMode();
+  }
+
+  // Switches between our echo canceller ('ours') and the browser's ('browser').
+  // Before a call it only sets the mode the next one starts in.
+  async setAecMode(mode) {
+    if (this.ended || mode === this.aecMode) return;
+    this.aecMode = mode;
+    // Only our canceller is measured; with the browser's the readout is a dash.
+    if (mode === 'browser') this.dispatch({ event: 'erle', db: null });
+    this.worklet?.port.postMessage({ type: 'mode', aec: mode });
+    if (this.worklet) await this.applyMicMode();
+  }
+
+  // Brings the mic's echoCancellation in line with aecMode: applyConstraints if
+  // the browser honours it, otherwise a fresh getUserMedia, reconnected to the
+  // worklet. Chromium can resolve applyConstraints without changing the
+  // processing, so the setting is checked where the browser reports it.
+  async applyMicMode() {
+    const mode = this.aecMode;
+    const constraints = micConstraints(mode);
+    const track = this.stream.getAudioTracks()[0];
+    try {
+      await track.applyConstraints(constraints.audio);
+      const actual = track.getSettings?.().echoCancellation;
+      if (actual === undefined || actual === constraints.audio.echoCancellation) return;
+    } catch (err) {
+      console.warn('applyConstraints failed, re-acquiring the mic:', err);
+    }
+    if (this.ended || mode !== this.aecMode) return; // a later switch takes over
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      console.warn('Re-acquiring the mic failed:', err);
+      this.end(micErrorReason(err));
+      return;
+    }
+    if (this.ended || mode !== this.aecMode) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.stream.getTracks().forEach((t) => t.stop());
+    this.stream = stream;
+    this.mic.disconnect();
+    this.mic = this.ctx.createMediaStreamSource(stream);
+    this.mic.connect(this.worklet, 0, 0);
   }
 
   buildGraph() {
@@ -112,7 +180,7 @@ export class Call {
       outputChannelCount: [1],
       channelCount: 1,
       channelCountMode: 'explicit', // downmix both inputs to mono
-      processorOptions: { targetRate: SERVER_RATE, frameSize: FRAME_SIZE },
+      processorOptions: { targetRate: SERVER_RATE, frameSize: FRAME_SIZE, aec: this.aecMode },
     });
     this.worklet.port.onmessage = ({ data }) => this.onWorkletMessage(data);
     this.mic.connect(this.worklet, 0, 0);
@@ -163,6 +231,9 @@ export class Call {
       }
     } else if (data.type === 'level') {
       this.onLevels({ caller: data.mic });
+    } else if (data.type === 'erle' && this.aecMode === 'ours') {
+      // (A post already queued when the switch to 'browser' happened is dropped.)
+      this.dispatch({ event: 'erle', db: data.db });
     }
   }
 
