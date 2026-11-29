@@ -428,7 +428,7 @@ class AppointmentToolkit:
 
                 availability = await AppointmentToolkit._is_available(session, doctor, requested_dt)
                 if availability.get("status") != "available":
-                    return json.dumps({"status": "failed", "reason": availability.get("message")})
+                    return json.dumps({"status": "failed", "doctor": doctor.name, "reason": availability.get("message")})
 
                 new_appt = Appointment(
                     doctor_id=doctor.id,
@@ -445,7 +445,7 @@ class AppointmentToolkit:
                     return json.dumps({"status": "confirmed", "id": new_appt.id, "doctor": doctor.name})
                 except IntegrityError:
                     await session.rollback()
-                    return json.dumps({"status": "failed", "reason": "Double Booking Detected! Slot was just taken."})
+                    return json.dumps({"status": "failed", "doctor": doctor.name, "reason": "Double Booking Detected! Slot was just taken."})
             
             return json.dumps({"status": "error", "message": "Database connection lost."})
 
@@ -650,7 +650,7 @@ class AppointmentToolkit:
 
                 appointment.status = "cancelled"
                 await session.commit()
-                return json.dumps({"status": "cancelled", "id": appointment.id})
+                return json.dumps({"status": "cancelled", "id": appointment.id, "doctor": doctor.name})
             return json.dumps({"status": "error", "message": "Database session failed."})
         except Exception as e:
             logger.error(f"DB Error: {e}")
@@ -684,15 +684,15 @@ class AppointmentToolkit:
                     session, doctor, new_dt, ignore_appointment_id=appointment.id
                 )
                 if availability.get("status") != "available":
-                    return json.dumps({"status": "failed", "reason": availability.get("message")})
+                    return json.dumps({"status": "failed", "doctor": doctor.name, "reason": availability.get("message")})
 
                 appointment.start_time = new_dt
                 try:
                     await session.commit()
                 except IntegrityError:
                     await session.rollback()
-                    return json.dumps({"status": "failed", "reason": "That slot was just taken."})
-                return json.dumps({"status": "rescheduled", "id": appointment.id, "new_time": new_dt.isoformat()})
+                    return json.dumps({"status": "failed", "doctor": doctor.name, "reason": "That slot was just taken."})
+                return json.dumps({"status": "rescheduled", "id": appointment.id, "doctor": doctor.name, "new_time": new_dt.isoformat()})
             return json.dumps({"status": "error", "message": "Database session failed."})
         except Exception as e:
             logger.error(f"DB Error: {e}")

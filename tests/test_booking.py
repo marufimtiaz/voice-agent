@@ -210,3 +210,16 @@ async def test_find_my_appointments_needs_the_matching_phone_number(db):
     assert wrong_phone["appointments"] == []
     assert no_phone["status"] == "error"
     assert "Ann Lee" not in str(wrong_phone) and at(MON, 10) not in str(wrong_phone)
+
+
+async def test_cancel_and_reschedule_results_name_the_doctor(db):
+    await book(at(MON, 10), doctor="smith")
+    moved = await call("reschedule_appointment", doctor_name="doctor smith", old_date_time=at(MON, 10),
+                       new_date_time=at(MON, 11), patient_name="Ann Lee", patient_phone=PHONE)
+    cancelled = await cancel(at(MON, 11), doctor="Smith")
+    assert moved["doctor"] == "Dr. Smith"
+    assert cancelled["doctor"] == "Dr. Smith"
+
+
+async def test_failed_booking_names_the_doctor(db):
+    assert (await book(at(MON, 10, 10), doctor="smith"))["doctor"] == "Dr. Smith"
