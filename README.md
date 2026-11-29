@@ -70,7 +70,7 @@ Some platforms also need the system packages for PortAudio and eSpeak NG to inst
    ```dotenv
    MODE=CLOUD
    OPENROUTER_API_KEY=your_api_key
-   OPENROUTER_MODEL=arcee-ai/trinity-mini:free
+   OPENROUTER_MODEL=openai/gpt-oss-120b
    ```
 
 ## Run the browser app
@@ -81,7 +81,15 @@ Start the FastAPI development server from the repository root:
 uv run fastapi dev src/voice_agent/main.py
 ```
 
-Open <http://127.0.0.1:8000>, allow microphone access, and press the call button. The chat icon in the upper-right corner shows the live transcript.
+Open <http://127.0.0.1:8000>, allow microphone access, and press **Start call**.
+
+The call page is a single screen for the St. Brigid's front desk:
+
+- **Call monitor.** Two live waveforms, one for the caller (green) and one for the agent (blue), drawn from the real microphone and playback audio. Beside them are readouts of measured timings: time to transcribe, time to answer, and time to stop when the caller cuts the agent off.
+- **Conversation.** The transcript as it happens, with tool calls such as availability checks shown inline.
+- **Appointment book.** The day's schedule in 15-minute slots for each doctor. Slots the agent is checking are highlighted, and a slot booked during the call shows as "booked now". The page only ever receives the caller's own appointment details; other patients' details are never sent to the browser.
+
+Errors are shown in the page rather than in dialogs.
 
 Only one WebSocket call can be active at a time. Additional connections are closed with a `Line Busy` response.
 
@@ -92,6 +100,30 @@ uv run uvicorn voice_agent.main:app --host 0.0.0.0 --port 8000
 ```
 
 If the app is exposed outside the local machine, serve it over HTTPS so browsers permit microphone access.
+
+iPhone Safari only allows the microphone on HTTPS pages, so a plain `http://` address on your LAN will not work. Either run uvicorn with a local certificate (for example one made with [mkcert](https://github.com/FiloSottile/mkcert)):
+
+```fish
+uv run uvicorn voice_agent.main:app --host 0.0.0.0 --port 8443 --ssl-keyfile key.pem --ssl-certfile cert.pem
+```
+
+or put the app behind an HTTPS tunnel.
+
+## Tests
+
+```fish
+uv run pytest -q
+node --test tests/js/
+```
+
+The JavaScript tests use only Node's built-in test runner; there are no Node dependencies to install.
+
+`scripts/synthetic_call.py` is an end-to-end check against a running server. It voices two caller lines with Kokoro, streams them over the WebSocket, interrupts the first answer, and exits non-zero if the events the browser relies on do not all arrive. It makes real LLM calls, so with `MODE=CLOUD` it costs a few cents of OpenRouter usage.
+
+```fish
+uv run uvicorn voice_agent.main:app --port 8799   # in one terminal
+uv run python scripts/synthetic_call.py --port 8799   # in another
+```
 
 ## Run the text-only CLI
 
@@ -112,7 +144,7 @@ Settings are loaded from `.env` by `src/voice_agent/config.py`.
 | `MODE` | `LOCAL` | Selects `LOCAL` (Ollama) or `CLOUD` (OpenRouter) for the LLM. |
 | `OLLAMA_MODEL` | `gpt-oss:20b-cloud` | Ollama model used in local mode. |
 | `OPENROUTER_API_KEY` | empty | OpenRouter API key required in cloud mode. |
-| `OPENROUTER_MODEL` | `arcee-ai/trinity-mini:free` | OpenRouter model used in cloud mode. |
+| `OPENROUTER_MODEL` | `openai/gpt-oss-120b` | OpenRouter model used in cloud mode. |
 | `WHISPER_MODEL` | `base.en` | faster-whisper model name. |
 | `KOKORO_MODEL_PATH` | `models/kokoro/kokoro-v1.0.onnx` | Path to the Kokoro ONNX model. |
 | `KOKORO_VOICES_PATH` | `models/kokoro/voices-v1.0.bin` | Path to the Kokoro voices file. |
@@ -147,8 +179,10 @@ src/voice_agent/
 |   |-- local/             # Ollama LLM, faster-whisper STT, and Kokoro TTS
 |   |-- tools.py           # Appointment tool schemas and implementations
 |   `-- vad.py             # Silero voice activity detection and interruption
-|-- static/index.html      # Browser call UI
+|-- static/                # Call page: index.html, app.css, js/ (ES modules, no build step)
 `-- main.py                # FastAPI application
 
 scripts/cli_chat.py        # Text-only local agent runner
+scripts/synthetic_call.py  # End-to-end check against a running server
+tests/js/                  # Browser module tests (node --test)
 ```
