@@ -1,611 +1,92 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Voice Agent</title>
-    <style>
-        :root {
-            --primary: #6366f1; /* Indigo */
-            --danger: #ef4444;  /* Red */
-            --bg-gradient: radial-gradient(circle at center, #1e1e24 0%, #000000 100%);
-            --glass: rgba(255, 255, 255, 0.05);
-            --border: rgba(255, 255, 255, 0.1);
-        }
-
-        body {
-            margin: 0;
-            height: 100vh;
-            background: var(--bg-gradient);
-            color: #fff;
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-        }
-
-        .container {
-            position: relative;
-            width: 100%;
-            max-width: 360px;
-            padding: 40px 30px;
-            background: var(--glass);
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border: 1px solid var(--border);
-            border-radius: 30px;
-            text-align: center;
-            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 30px;
-        }
-
-        /* Status & Timer */
-        .header h2 {
-            margin: 0 0 8px 0;
-            font-weight: 600;
-            font-size: 1.5rem;
-            letter-spacing: -0.5px;
-        }
-
-        .status-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 6px 16px;
-            background: rgba(255, 255, 255, 0.08);
-            border-radius: 20px;
-            font-size: 0.85rem;
-            color: #a1a1aa;
-            font-variant-numeric: tabular-nums;
-            transition: all 0.3s ease;
-        }
-
-        .status-dot {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background-color: #52525b;
-            transition: background-color 0.3s ease;
-        }
-
-        .status-pill.active {
-            background: rgba(99, 102, 241, 0.15);
-            color: #e0e7ff;
-            border: 1px solid rgba(99, 102, 241, 0.3);
-        }
-
-        .status-pill.active .status-dot {
-            background-color: #818cf8;
-            box-shadow: 0 0 10px #818cf8;
-            animation: pulse 2s infinite;
-        }
-
-        /* Visualizer */
-        canvas {
-            width: 100%;
-            height: 80px;
-            border-radius: 12px;
-            opacity: 0.8;
-        }
-
-        /* Controls */
-        .controls {
-            display: flex;
-            justify-content: center;
-            gap: 20px;
-            margin-top: 10px;
-        }
-
-        button {
-            width: 72px;
-            height: 72px;
-            border-radius: 50%;
-            border: none;
-            cursor: pointer;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 28px;
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
-        }
-
-        button:active { transform: scale(0.92); }
-        button:hover { filter: brightness(1.1); }
-
-        .btn-call {
-            background: var(--primary);
-            color: white;
-            box-shadow: 0 0 20px rgba(99, 102, 241, 0.4);
-        }
-
-        .btn-hangup {
-            background: #27272a; /* Muted dark */
-            color: var(--danger);
-            border: 1px solid rgba(239, 68, 68, 0.2);
-            display: none; /* Hidden by default */
-        }
-        
-        /* Show Hangup when active */
-        body.in-call .btn-call { display: none; }
-        body.in-call .btn-hangup { 
-            display: flex; 
-            background: rgba(239, 68, 68, 0.15);
-        }
-
-        /* Chat Interface */
-        .chat-container {
-            display: none;
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: var(--bg-gradient);
-            flex-direction: column;
-            z-index: 1000;
-        }
-
-        .chat-container.open {
-            display: flex;
-        }
-
-        .chat-header {
-            padding: 20px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .chat-header h2 {
-            margin: 0;
-            font-size: 1.25rem;
-            font-weight: 600;
-        }
-
-        .close-chat {
-            background: none;
-            border: none;
-            color: #fff;
-            cursor: pointer;
-            font-size: 28px;
-            width: auto;
-            height: auto;
-            box-shadow: none;
-            padding: 0 8px;
-            transition: opacity 0.2s;
-        }
-
-        .close-chat:hover {
-            opacity: 0.7;
-        }
-
-        .chat-messages {
-            flex: 1;
-            overflow-y: auto;
-            padding: 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-        }
-
-        .message {
-            display: flex;
-            gap: 12px;
-            align-items: flex-end;
-            animation: slideIn 0.3s ease;
-            width: 100%;
-        }
-
-        @keyframes slideIn {
-            from {
-                opacity: 0;
-                transform: translateY(10px);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
-
-        .message.user {
-            flex-direction: row-reverse;
-            margin-left: auto;
-        }
-
-        .message.assistant {
-            margin-right: auto;
-        }
-
-        .message-avatar {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 18px;
-            flex-shrink: 0;
-        }
-
-        .message.user .message-avatar {
-            background: rgba(99, 102, 241, 0.3);
-        }
-
-        .message.assistant .message-avatar {
-            background: rgba(167, 139, 250, 0.2);
-        }
-
-        .message-bubble {
-            padding: 12px 16px;
-            border-radius: 16px;
-            font-size: 0.95rem;
-            line-height: 1.5;
-            max-width: 70%;
-            word-wrap: break-word;
-        }
-
-        .message.user .message-bubble {
-            background: var(--primary);
-            color: #fff;
-            border-radius: 16px 4px 16px 16px;
-        }
-
-        .message.assistant .message-bubble {
-            background: rgba(255, 255, 255, 0.1);
-            color: #e0e7ff;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 4px 16px 16px 16px;
-        }
-
-        /* Chat toggle button */
-        #mainContainer::after {
-            content: '💬';
-            position: absolute;
-            top: 15px;
-            right: 15px;
-            font-size: 20px;
-            opacity: 0.6;
-            cursor: pointer;
-            transition: opacity 0.2s;
-        }
-
-        #mainContainer:hover::after {
-            opacity: 1;
-        }
-
-        @keyframes pulse {
-            0% { opacity: 1; }
-            50% { opacity: 0.5; }
-            100% { opacity: 1; }
-        }
-
-        /* Mobile tweaks */
-        @media (max-width: 480px) {
-            .container {
-                height: 100vh;
-                max-width: 100%;
-                border-radius: 0;
-                border: none;
-                justify-content: center;
-                background: linear-gradient(180deg, #18181b 0%, #09090b 100%);
-            }
-        }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0F1A1F">
+  <title>St. Brigid's front desk</title>
+  <meta name="description" content="Call a voice receptionist and watch it transcribe, think, check the appointment book and answer.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230F1A1F'/%3E%3Cpolyline points='3,17 10,17 13,9 17,24 20,13 22,17 29,17' fill='none' stroke='%235EE0A0' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Chivo+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/js/app.js"></script>
 </head>
 <body>
+  <header class="topbar">
+    <h1 class="desk">St. Brigid's front desk</h1>
+    <p class="timer">call <time id="timer">00:00</time></p>
+    <p class="state"><span id="agentState" data-state="idle">Ready</span></p>
+    <button type="button" id="callButton" class="call-button" data-mode="start">Start call</button>
+  </header>
 
-    <div class="container" id="mainContainer">
-        <div class="header">
-            <h2>AI Assistant</h2>
-            <div class="status-pill" id="statusPill">
-                <div class="status-dot"></div>
-                <span id="statusText">Ready</span>
-            </div>
-        </div>
+  <button type="button" id="resumeAudio" class="resume" hidden>Tap to resume audio</button>
 
-        <canvas id="visualizer" width="600" height="160"></canvas>
-        
-        <div class="controls">
-            <button id="btnCall" class="btn-call">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
-            </button>
-            <button id="btnHangup" class="btn-hangup">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-            </button>
-        </div>
+  <section class="monitor" aria-label="Call monitor">
+    <div class="lanes">
+      <figure class="lane lane-caller">
+        <figcaption>You</figcaption>
+        <canvas id="traceCaller" aria-hidden="true"></canvas>
+      </figure>
+      <figure class="lane lane-agent">
+        <figcaption>Receptionist</figcaption>
+        <canvas id="traceAgent" aria-hidden="true"></canvas>
+      </figure>
     </div>
+    <dl class="readouts" aria-label="Measured timings">
+      <div class="readout readout-stt" id="readoutStt">
+        <dt class="readout-label">to transcribe</dt>
+        <dd class="readout-value">—</dd>
+      </div>
+      <div class="readout readout-llm" id="readoutLlm">
+        <dt class="readout-label">to answer</dt>
+        <dd class="readout-value">—</dd>
+      </div>
+      <div class="readout readout-stop" id="readoutStop">
+        <dt class="readout-label">to stop when cut off</dt>
+        <dd class="readout-value">—</dd>
+      </div>
+      <div class="readout readout-erle" id="readoutErle" hidden>
+        <dt class="readout-label">echo removed</dt>
+        <dd class="readout-value">—</dd>
+      </div>
+    </dl>
+  </section>
 
-    <div class="chat-container" id="chatContainer">
-        <div class="chat-header">
-            <h2>Conversation</h2>
-            <button class="close-chat" onclick="toggleChat()">✕</button>
+  <main class="lower">
+    <section class="panel conversation" aria-labelledby="conversationTitle">
+      <h2 class="panel-title" id="conversationTitle">Conversation</h2>
+      <div id="log" class="log" role="log" aria-live="polite">
+        <div class="idle">
+          <p>Call the front desk and ask about appointments. For example:</p>
+          <ul>
+            <li>“Which doctors work on Monday?”</li>
+            <li>“Book me with Dr. Smith tomorrow at ten.”</li>
+            <li>“Cancel my appointment.”</li>
+          </ul>
         </div>
-        <div class="chat-messages" id="chatMessages"></div>
-    </div>
+      </div>
+    </section>
 
-<script>
-    let socket;
-    let audioContext = null;
-    let processor;
-    let input;
-    
-    // UI Elements
-    const btnCall = document.getElementById('btnCall');
-    const btnHangup = document.getElementById('btnHangup');
-    const statusText = document.getElementById('statusText');
-    const statusPill = document.getElementById('statusPill');
-    const canvas = document.getElementById('visualizer');
-    const ctx = canvas.getContext('2d');
-
-    // Timer
-    let callStartTime;
-    let timerInterval;
-
-    btnCall.onclick = startCall;
-    btnHangup.onclick = endCall;
-
-    async function startCall() {
-        try {
-            updateStatus("Connecting...", false);
-            
-            // 1. Microphone (16k preferred)
-            const stream = await navigator.mediaDevices.getUserMedia({ 
-                audio: { 
-                    sampleRate: 16000, 
-                    echoCancellation: true, 
-                    noiseSuppression: true,
-                    autoGainControl: true
-                } 
-            });
-
-            // 2. AudioContext (Force 16k for consistency)
-            if (audioContext && audioContext.state !== 'closed') {
-                try { audioContext.close(); } catch(e) {}
-            }
-            audioContext = new (window.AudioContext || window.webkitAudioContext)({ 
-                sampleRate: 16000,
-                latencyHint: 'interactive' 
-            });
-            input = audioContext.createMediaStreamSource(stream);
-            
-            // 3. WebSocket
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            socket = new WebSocket(`${protocol}//${window.location.host}/media-stream`);
-            
-            socket.onopen = () => {
-                document.body.classList.add('in-call');
-                nextStartTime = 0; // Reset audio scheduler for new connection
-                clearChat();
-                startTimer();
-                updateStatus("00:00", true);
-                
-                socket.send(JSON.stringify({ 
-                    event: "start", 
-                    start: { streamSid: "web-client" } 
-                }));
-                startStreaming();
-            };
-
-            socket.onmessage = async (event) => {
-                const data = JSON.parse(event.data);
-                
-                if (data.event === 'media') {
-                    if (audioContext.state === 'suspended') await audioContext.resume();
-                    playAudioQueue(data.media.payload);
-                } 
-                else if (data.event === 'clear') {
-                    stopAgentAudio();
-                }
-                else if (data.event === 'stt') {
-                    addChatMessage('user', data.text);
-                }
-                else if (data.event === 'llm') {
-                    addChatMessage('assistant', data.text);
-                }
-            };
-
-            socket.onclose = () => endCall();
-
-        } catch (err) {
-            console.error(err);
-            alert("Microphone Error. Ensure you are on HTTPS or Localhost.");
-            updateStatus("Error", false);
-        }
-    }
-
-    function startStreaming() {
-        processor = audioContext.createScriptProcessor(512, 1, 1);
-        input.connect(processor);
-        processor.connect(audioContext.destination);
-
-        processor.onaudioprocess = (e) => {
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
-
-            const inputData = e.inputBuffer.getChannelData(0);
-            
-            // Draw prettier visualizer
-            drawVisualizer(inputData);
-            
-            // Convert & Send
-            const pcmData = new Int16Array(inputData.length);
-            for (let i = 0; i < inputData.length; i++) {
-                pcmData[i] = Math.max(-1, Math.min(1, inputData[i])) * 0x7FFF;
-            }
-
-            const base64String = btoa(String.fromCharCode(...new Uint8Array(pcmData.buffer)));
-            socket.send(JSON.stringify({
-                event: "media",
-                media: { payload: base64String }
-            }));
-        };
-    }
-
-    // --- AUDIO LOGIC ---
-    let nextStartTime = 0;
-    const scheduledSources = new Set();  // agent audio queued or playing
-
-    // The caller interrupted: silence the agent now, including audio already scheduled.
-    function stopAgentAudio() {
-        for (const source of scheduledSources) {
-            try { source.stop(); } catch (e) {}
-        }
-        scheduledSources.clear();
-        nextStartTime = audioContext ? audioContext.currentTime : 0;
-    }
-    
-    function playAudioQueue(base64Data) {
-        const binaryString = atob(base64Data);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) { bytes[i] = binaryString.charCodeAt(i); }
-        const pcm16 = new Int16Array(bytes.buffer);
-        const float32 = new Float32Array(pcm16.length);
-        for(let i=0; i<pcm16.length; i++) { float32[i] = pcm16[i] / 32768.0; }
-
-        const buffer = audioContext.createBuffer(1, float32.length, 16000);
-        buffer.getChannelData(0).set(float32);
-
-        const source = audioContext.createBufferSource();
-        source.buffer = buffer;
-        source.connect(audioContext.destination);
-
-        const currentTime = audioContext.currentTime;
-        if (nextStartTime < currentTime) nextStartTime = currentTime;
-        
-        scheduledSources.add(source);
-        source.onended = () => scheduledSources.delete(source);
-        source.start(nextStartTime);
-        nextStartTime += buffer.duration;
-    }
-
-    function endCall() {
-        if (socket) socket.close();
-        if (audioContext) audioContext.close();
-        
-        stopTimer();
-        document.body.classList.remove('in-call');
-        updateStatus("Disconnected", false);
-        
-        // Reset Visualizer
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-
-    // --- UI HELPERS ---
-    function updateStatus(text, isActive) {
-        statusText.innerText = text;
-        if (isActive) statusPill.classList.add('active');
-        else statusPill.classList.remove('active');
-    }
-
-    function startTimer() {
-        callStartTime = Date.now();
-        timerInterval = setInterval(() => {
-            const now = Date.now();
-            const diff = Math.floor((now - callStartTime) / 1000);
-            const m = Math.floor(diff / 60).toString().padStart(2, '0');
-            const s = (diff % 60).toString().padStart(2, '0');
-            updateStatus(`${m}:${s}`, true);
-        }, 1000);
-    }
-
-    function stopTimer() {
-        clearInterval(timerInterval);
-    }
-
-    // --- SYMMETRIC VISUALIZER ---
-    function drawVisualizer(data) {
-        // Clear background
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        
-        // Config
-        const bars = 40; // Fewer bars for cleaner look
-        const step = Math.floor(data.length / bars);
-        const width = canvas.width / bars;
-        const centerY = canvas.height / 2;
-
-        ctx.fillStyle = '#818cf8'; // Indigo-400
-        
-        for (let i = 0; i < bars; i++) {
-            // Get average volume for this chunk
-            let sum = 0;
-            for (let j = 0; j < step; j++) {
-                sum += Math.abs(data[(i * step) + j]);
-            }
-            let avg = sum / step;
-            
-            // Smooth scaling
-            const height = Math.max(4, avg * 300); // Min height 4px
-            
-            // Draw rounded bar (Centered vertically)
-            const x = i * width + (width - 6) / 2; // Add spacing
-            const y = centerY - (height / 2);
-            
-            roundRect(ctx, x, y, 6, height, 3);
-        }
-    }
-
-    // Helper for rounded rectangles (Canvas doesn't have this by default in old browsers)
-    function roundRect(ctx, x, y, w, h, r) {
-        if (w < 2 * r) r = w / 2;
-        if (h < 2 * r) r = h / 2;
-        ctx.beginPath();
-        ctx.moveTo(x + r, y);
-        ctx.arcTo(x + w, y, x + w, y + h, r);
-        ctx.arcTo(x + w, y + h, x, y + h, r);
-        ctx.arcTo(x, y + h, x, y, r);
-        ctx.arcTo(x, y, x + w, y, r);
-        ctx.closePath();
-        ctx.fill();
-    }
-
-    // --- CHAT INTERFACE ---
-    document.getElementById('mainContainer').addEventListener('click', (e) => {
-        // Only open chat if clicking in the top-right area (where the icon is)
-        const container = document.getElementById('mainContainer');
-        const rect = container.getBoundingClientRect();
-        const clickX = e.clientX - rect.left;
-        const clickY = e.clientY - rect.top;
-        
-        // Check if click is in top-right 50x50px area (where icon is)
-        if (clickX > rect.width - 50 && clickY < 50) {
-            toggleChat();
-        }
-    });
-
-    function toggleChat() {
-        const chatContainer = document.getElementById('chatContainer');
-        chatContainer.classList.toggle('open');
-    }
-
-    function addChatMessage(role, text) {
-        const chatMessages = document.getElementById('chatMessages');
-        const message = document.createElement('div');
-        message.className = `message ${role}`;
-        
-        const avatar = document.createElement('div');
-        avatar.className = 'message-avatar';
-        avatar.textContent = role === 'user' ? '👤' : '🤖';
-        
-        const bubble = document.createElement('div');
-        bubble.className = 'message-bubble';
-        bubble.textContent = text;
-        
-        message.appendChild(avatar);
-        message.appendChild(bubble);
-        
-        chatMessages.appendChild(message);
-        chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-
-    function clearChat() {
-        document.getElementById('chatMessages').innerHTML = '';
-    }
-</script>
+    <section class="panel schedule" aria-labelledby="scheduleDate">
+      <div class="schedule-head">
+        <button type="button" id="schedulePrev" class="day-step" aria-label="Previous day">‹</button>
+        <h2 id="scheduleDate" class="schedule-date" aria-live="polite">Loading…</h2>
+        <button type="button" id="scheduleNext" class="day-step" aria-label="Next day">›</button>
+        <span class="slot-note">15-min slots</span>
+      </div>
+      <div id="scheduleGrid" class="schedule-grid">
+        <p class="grid-note">Loading the appointment book…</p>
+      </div>
+      <ul class="legend" aria-label="Legend">
+        <li><i class="key key-taken"></i>taken</li>
+        <li><i class="key key-checking"></i>being checked</li>
+        <li><i class="key key-new"></i>booked now</li>
+        <li><i class="key key-off"></i>not working</li>
+      </ul>
+    </section>
+  </main>
 </body>
 </html>

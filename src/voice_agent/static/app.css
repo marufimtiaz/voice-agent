@@ -1,0 +1,544 @@
+/* St. Brigid's front desk: the ward-monitor call screen.
+   Tokens come from the approved mockup (docs/superpowers/specs/2026-11-29-frontend-overhaul-mockup.html). */
+
+:root {
+  --screen: #0F1A1F;
+  --screen-deep: #0B1418;
+  --ink: #D7E3E8;
+  --ink-soft: #9FB3BB;
+  --dim: #7C9099;
+  --rule: #23343B;
+  --rule-2: #24363D;
+  --hatch: #14232A;
+  --caller: #5EE0A0;
+  --agent: #56C8F0;
+  --tool: #E8C35A;
+  --cut: #F07A6A;
+
+  /* Doctor swatches for the schedule's column heads. */
+  --doc-1: #F2A0C4;
+  --doc-2: #B9A6F5;
+  --doc-3: #F5B97A;
+  --doc-4: #8FD3C8;
+
+  --mono: 'Chivo Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --sans: 'Atkinson Hyperlegible', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Type scale: labels / UI / caller caption / reply / readout. */
+  --fs-label: 0.6875rem;   /* 11px */
+  --fs-ui: 0.75rem;        /* 12px */
+  --fs-caption: 0.9375rem; /* 15px */
+  --fs-reply: 1.125rem;    /* 18px */
+  --fs-readout: 1.375rem;  /* 22px */
+
+  --gutter: clamp(16px, 2vw, 24px);
+  --radius: 6px;
+  --lane-h: 58px;
+
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { background: var(--screen); }
+
+body {
+  margin: 0;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px var(--gutter) var(--gutter);
+  background: var(--screen);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+}
+
+h1, h2, p, ul, figure, dl, dd { margin: 0; }
+ul { padding: 0; list-style: none; }
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+[hidden] { display: none !important; }
+
+/* ---------- Top bar ---------- */
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 22px;
+  color: var(--dim);
+}
+
+.desk {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+
+.timer time {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.state { margin-left: auto; }
+
+#agentState {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+
+#agentState::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rule-2);
+  box-shadow: inset 0 0 0 1px var(--dim);
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+#agentState[data-state='listening']::before { background: var(--caller); box-shadow: 0 0 8px var(--caller); }
+#agentState[data-state='thinking']::before { background: var(--tool); box-shadow: 0 0 8px var(--tool); }
+#agentState[data-state='speaking']::before { background: var(--agent); box-shadow: 0 0 8px var(--agent); }
+#agentState[data-state='connecting']::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--agent); }
+#agentState[data-state='ended']::before,
+#agentState[data-state='error']::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--cut); }
+
+.call-button {
+  min-height: 32px;
+  padding: 5px 14px;
+  border-radius: var(--radius);
+  font-weight: 500;
+  font-size: var(--fs-ui);
+  background: transparent;
+  color: var(--caller);
+  border: 1px solid color-mix(in srgb, var(--caller) 55%, transparent);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.call-button:hover { background: color-mix(in srgb, var(--caller) 10%, transparent); border-color: var(--caller); }
+
+.call-button[data-mode='end'] {
+  color: var(--cut);
+  border-color: color-mix(in srgb, var(--cut) 45%, transparent);
+}
+.call-button[data-mode='end']:hover { background: color-mix(in srgb, var(--cut) 10%, transparent); border-color: var(--cut); }
+.call-button:disabled { opacity: 0.55; cursor: progress; }
+
+/* Shown by app.js when iOS suspends audio mid-call. */
+.resume {
+  position: fixed;
+  z-index: 10;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  padding: 12px 20px;
+  border-radius: var(--radius);
+  border: 1px solid var(--tool);
+  background: var(--screen-deep);
+  color: var(--tool);
+  font-weight: 500;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+}
+
+/* ---------- Monitor ---------- */
+
+.monitor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10rem;
+  gap: 14px 22px;
+}
+
+.lanes { display: grid; gap: 6px; }
+
+.lane {
+  border-top: 1px solid var(--rule);
+  padding-top: 4px;
+}
+
+.lane figcaption {
+  font-size: var(--fs-label);
+  color: var(--dim);
+}
+.lane-caller figcaption::before,
+.lane-agent figcaption::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.lane-caller figcaption::before { background: var(--caller); }
+.lane-agent figcaption::before { background: var(--agent); }
+
+/* The baseline is the monitor's "no signal" line; traces.js draws over it. */
+.lane canvas {
+  display: block;
+  width: 100%;
+  height: var(--lane-h);
+  background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat;
+}
+
+.readouts {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.readout {
+  display: flex;
+  flex-direction: column-reverse; /* value above its label; dt stays first in the source */
+  justify-content: flex-end;
+  border-left: 3px solid var(--rule-2);
+  padding-left: 9px;
+}
+.readout-stt { border-color: var(--caller); }
+.readout-llm { border-color: var(--tool); }
+.readout-stop { border-color: var(--cut); }
+.readout-erle { border-color: var(--agent); }
+
+.readout-value {
+  font-size: var(--fs-readout);
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.readout-label {
+  font-size: var(--fs-label);
+  color: var(--dim);
+}
+
+/* ---------- Lower panels ---------- */
+
+.lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 24px;
+  min-height: 0;
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel-title {
+  font-size: var(--fs-label);
+  font-weight: 400;
+  color: var(--dim);
+  margin-bottom: 10px;
+}
+
+/* Conversation */
+
+.log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 6px;
+  font-family: var(--sans);
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-2) transparent;
+}
+
+.idle {
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  color: var(--ink-soft);
+  max-width: 34em;
+}
+.idle ul {
+  margin-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+.idle li {
+  color: var(--ink);
+  padding-left: 12px;
+  border-left: 2px solid var(--rule-2);
+}
+
+.who {
+  display: block;
+  margin-bottom: 2px;
+  font-family: var(--mono);
+  font-size: var(--fs-label);
+  color: var(--dim);
+}
+
+.entry-caller {
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+
+.entry-holding {
+  font-size: var(--fs-ui);
+  color: var(--dim);
+}
+
+.entry-tool {
+  font-family: var(--mono);
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  color: var(--tool);
+  border-left: 2px solid color-mix(in srgb, var(--tool) 35%, transparent);
+  padding-left: 8px;
+  overflow-wrap: anywhere;
+}
+.entry-tool .tool-meta { color: var(--dim); }
+
+.entry-agent {
+  font-size: var(--fs-reply);
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.cut-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--cut) 50%, transparent);
+  font-family: var(--mono);
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  color: var(--cut);
+  vertical-align: 0.15em;
+}
+
+.entry-error {
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  color: var(--ink);
+  border-left: 3px solid var(--cut);
+  padding: 4px 0 4px 10px;
+}
+
+/* Schedule */
+
+.schedule-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.schedule-date {
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  min-width: 13.5em;
+  text-align: center;
+}
+
+.day-step {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0 0 2px;
+  border-radius: var(--radius);
+  border: 1px solid var(--rule-2);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 1rem;
+  line-height: 1;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+.day-step:hover { border-color: var(--dim); color: var(--ink); }
+
+.slot-note {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: var(--fs-label);
+}
+
+.schedule-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-2) transparent;
+}
+
+.grid-note {
+  padding: 18px 0;
+  color: var(--dim);
+  font-size: var(--fs-ui);
+}
+
+/* Built by render.js:
+   table.slots > thead th[scope=col] (i.swatch + name, .focus when the doctor is in focus)
+                 tbody th.time[scope=row] + td.slot.{free|taken|off|checking|new} */
+.slots {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 3px;
+  font-size: var(--fs-label);
+}
+
+.slots thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--screen);
+  text-align: left;
+  font-weight: 400;
+  color: var(--ink-soft);
+  padding: 0 3px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slots thead th:first-child { width: 3.6em; }
+.slots thead th.focus {
+  color: var(--tool);
+  box-shadow: inset 0 -1.5px 0 var(--tool);
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+  background: var(--doc-1);
+}
+.slots thead th:nth-child(4n + 3) .swatch { background: var(--doc-2); }
+.slots thead th:nth-child(4n + 4) .swatch { background: var(--doc-3); }
+.slots thead th:nth-child(4n + 5) .swatch { background: var(--doc-4); }
+
+.slots .time {
+  font-weight: 400;
+  text-align: left;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  padding-right: 4px;
+}
+
+.slot {
+  height: 19px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--rule-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slot.taken { background: var(--rule-2); box-shadow: none; }
+.slot.off {
+  box-shadow: none;
+  background: repeating-linear-gradient(135deg, var(--hatch) 0 3px, var(--screen) 3px 6px);
+}
+.slot.checking {
+  box-shadow: inset 0 0 0 1.5px var(--tool);
+  background: color-mix(in srgb, var(--tool) 8%, transparent);
+}
+.slot.new {
+  background: var(--caller);
+  color: var(--screen);
+  font-weight: 500;
+  padding-left: 5px;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--caller) 33%, transparent);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 8px;
+  font-size: var(--fs-label);
+  color: var(--dim);
+}
+.key {
+  display: inline-block;
+  width: 10px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+.key-taken { background: var(--rule-2); }
+.key-checking { box-shadow: inset 0 0 0 1.5px var(--tool); }
+.key-new { background: var(--caller); }
+.key-off { background: repeating-linear-gradient(135deg, var(--rule-2) 0 3px, var(--screen) 3px 6px); }
+
+/* ---------- Phone ---------- */
+
+@media (max-width: 640px) {
+  body {
+    height: auto;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .topbar { gap: 8px 14px; }
+  .desk { flex-basis: 100%; }
+  .state { margin-left: 0; }
+  .call-button { margin-left: auto; min-height: 40px; padding: 8px 16px; }
+
+  .monitor { grid-template-columns: minmax(0, 1fr); }
+
+  .readouts {
+    flex-direction: row;
+    gap: 10px;
+  }
+  .readout { flex: 1 1 0; min-width: 0; padding-left: 7px; }
+  .readout-value { font-size: 1.0625rem; }
+  .readout-label { line-height: 1.3; }
+
+  .lower {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .log {
+    flex: none;
+    max-height: 40dvh;
+  }
+
+  .schedule-grid { flex: none; overflow: visible; }
+  .schedule-date { min-width: 0; flex: 1; }
+  .slots .time, .slots thead th:first-child { position: sticky; left: 0; background: var(--screen); }
+  .day-step { width: 36px; height: 36px; }
+}
+
+/* ---------- Reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
