@@ -1,9 +1,15 @@
 import asyncio
 import json
+import time
 from datetime import date, datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple, Callable, Awaitable
 from voice_agent.services.base import BaseService
 from voice_agent.core.queue_manager import queues
+from voice_agent.services.tool_events import build_tool_event
+from voice_agent.services.tools import AppointmentToolkit
+
+# Said before the first lookup of a turn; it doesn't count as the answer.
+HOLDING_LINE = "Let me check that for you."
 
 class BaseLLMService(BaseService):
     def __init__(
@@ -71,6 +77,17 @@ class BaseLLMService(BaseService):
         """
         self._acked_this_turn = False
         self._turn_generation = queues.generation
+        self._turn_started = time.monotonic()
+        self._answer_timed = False
+        queues.emit({"event": "turn", "phase": "thinking"})
+        try:
+            await self._reason()
+        finally:
+            # Always, even for an abandoned or failed turn, so the page never stays "thinking".
+            queues.emit({"event": "turn", "phase": "done"})
+
+    async def _reason(self) -> None:
+        """The body of one caller turn; see _reasoning_loop."""
         for _ in range(self.MAX_TOOL_STEPS):
             should_continue = await self._generate_step()
             if self._turn_interrupted():
@@ -101,7 +118,7 @@ class BaseLLMService(BaseService):
         """Say a short holding line before the first tool lookup of a caller turn."""
         if not getattr(self, "_acked_this_turn", False):
             self._acked_this_turn = True
-            await self._send_response("Let me check that for you.")
+            await self._send_response(HOLDING_LINE)
 
     @staticmethod
     def _is_speakable(text: str) -> bool:
@@ -146,8 +163,23 @@ class BaseLLMService(BaseService):
             self.logger.debug(f"Not speaking interrupted reply: {text[:80]!r}")
             return
         await self.output_queue.put(text)
+        if text != HOLDING_LINE and not getattr(self, "_answer_timed", True):
+            self._answer_timed = True
+            ms = round((time.monotonic() - self._turn_started) * 1000)
+            queues.emit({"event": "timing", "stage": "llm", "ms": ms})
         if self.ui_callback:
             await self.ui_callback(text)
+
+    async def _run_tool(self, name: str, args: dict[str, Any] | str | None) -> str:
+        """Run a tool and tell the browser about it; returns the tool's JSON result.
+
+        The event goes out even if the caller has interrupted this turn: a booking
+        may already have been made, and the schedule must show it."""
+        started = time.monotonic()
+        result_json = await AppointmentToolkit.execute_tool(name, args)
+        ms = (time.monotonic() - started) * 1000
+        queues.emit(build_tool_event(name, args, result_json, ms))
+        return result_json
 
     def _clean_text(self, text: str) -> str:
         """Remove unwanted characters from text."""

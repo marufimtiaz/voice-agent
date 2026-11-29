@@ -6,7 +6,7 @@ from typing import Dict, Any, Optional, Callable, Awaitable
 
 from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.config import settings
-from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA, AppointmentToolkit
+from voice_agent.services.tools import APPOINTMENT_TOOLS_SCHEMA
 from voice_agent.services.prompts import RECEPTIONIST_SYSTEM_PROMPT
 
 class LocalLLMService(BaseLLMService):
@@ -110,7 +110,7 @@ class LocalLLMService(BaseLLMService):
                     args = tool["function"]["arguments"]
 
                     self.logger.info(f"Tool Call: {func_name}")
-                    result_json = await AppointmentToolkit.execute_tool(func_name, args)
+                    result_json = await self._run_tool(func_name, args)
 
                     self.messages.append({
                         "role": "tool",

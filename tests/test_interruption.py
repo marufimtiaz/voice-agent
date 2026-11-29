@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 import torch
 
-from tests.conftest import tone
+from tests.conftest import at, next_weekday, tone
 from voice_agent.api.websocket import ConnectionManager
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import AudioChunk, queues
-from voice_agent.services.llm_base import BaseLLMService
+from voice_agent.services.llm_base import HOLDING_LINE, BaseLLMService
 from voice_agent.services.vad import VADService
 
 RATE = settings.SAMPLE_RATE
@@ -175,6 +175,46 @@ class ScriptedLLM(BaseLLMService):
         return wants_tools
 
 
+class ToolCallingLLM(BaseLLMService):
+    """One step that runs a tool, optionally after the caller cut in, then a spoken answer."""
+    def __init__(self, tool, interrupt_before_tool=False):
+        super().__init__("LLM-Test", asyncio.Queue(), asyncio.Queue())
+        self.set_system_prompt("test")
+        self.tool = tool
+        self.interrupt_before_tool = interrupt_before_tool
+        self.ran_tool = False
+
+    async def _generate_step(self, allow_tools=True):
+        if not self.ran_tool:
+            self.ran_tool = True
+            if self.interrupt_before_tool:
+                await queues.interrupt()
+            await self._ack_once()
+            name, args = self.tool
+            result = await self._run_tool(name, args)
+            self.messages.append({"role": "tool", "content": result})
+            return True
+        await self._send_response("All booked.")
+        self.messages.append({"role": "assistant", "content": "All booked."})
+        return False
+
+
+class RaisingLLM(BaseLLMService):
+    def __init__(self):
+        super().__init__("LLM-Test", asyncio.Queue(), asyncio.Queue())
+        self.set_system_prompt("test")
+
+    async def _generate_step(self, allow_tools=True):
+        raise RuntimeError("model unavailable")
+
+
+def drain_ui_events():
+    events = []
+    while not queues.ui_events.empty():
+        events.append(queues.ui_events.get_nowait())
+    return events
+
+
 async def test_reply_interrupted_mid_turn_is_dropped_and_stops_looking_things_up():
     llm = ScriptedLLM([
         ("", True, True),          # caller cuts in while tools are running
@@ -196,6 +236,53 @@ async def test_reply_that_was_not_interrupted_is_spoken():
     await llm._reasoning_loop()
 
     assert llm.output_queue.get_nowait() == "Yes, he is."
+
+
+async def test_turn_events_and_llm_timing_for_a_normal_turn():
+    llm = ScriptedLLM([("Yes, he is.", False, False)])
+    llm._append_user_message("Is Dr. Smith in?")
+
+    await llm._reasoning_loop()
+
+    events = drain_ui_events()
+    assert [e["event"] for e in events] == ["turn", "timing", "turn"]  # ScriptedLLM has no ui_callback
+    assert events[0]["phase"] == "thinking" and events[-1]["phase"] == "done"
+    assert events[1]["stage"] == "llm" and isinstance(events[1]["ms"], int)
+
+
+async def test_holding_line_does_not_count_as_the_answer(db):
+    llm = ToolCallingLLM(tool=("list_doctors", {}))  # says the holding line, looks up, answers
+    llm._append_user_message("Who works there?")
+
+    await llm._reasoning_loop()
+
+    assert llm.output_queue.get_nowait() == HOLDING_LINE
+    assert [e["event"] for e in drain_ui_events()] == ["turn", "tool", "timing", "turn"]
+
+
+async def test_stale_turn_still_emits_tool_and_done(db):
+    MON = next_weekday(0)
+    llm = ToolCallingLLM(interrupt_before_tool=True,
+                         tool=("book_appointment", {"doctor_name": "Dr. Smith", "date_time": at(MON, 10),
+                                                    "patient_name": "Ann Lee", "patient_phone": "555-010-2000"}))
+    llm._append_user_message("Book it")
+
+    await llm._reasoning_loop()
+
+    events = drain_ui_events()
+    assert any(e["event"] == "tool" and e["changed"] for e in events)
+    assert events[-1] == {"event": "turn", "phase": "done"}
+    assert not any(e["event"] == "timing" for e in events)
+
+
+async def test_turn_done_sent_when_step_raises():
+    llm = RaisingLLM()
+    llm._append_user_message("hi")
+
+    with pytest.raises(RuntimeError):
+        await llm._reasoning_loop()
+
+    assert drain_ui_events()[-1] == {"event": "turn", "phase": "done"}
 
 
 async def test_interrupt_reports_time_from_speech_over_agent(vad):
