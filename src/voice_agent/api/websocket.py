@@ -26,8 +26,7 @@ class ConnectionManager:
     def __init__(self):
         self.active_socket: WebSocket | None = None
         self.sender_task: asyncio.Task | None = None
-        self.stt_task: asyncio.Task | None = None
-        self.llm_task: asyncio.Task | None = None
+        self.ui_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.service_manager: Optional["ServiceManager"] = None
 
@@ -64,16 +63,10 @@ class ConnectionManager:
                 except asyncio.CancelledError: pass
                 logger.warning("Killed zombie sender task.")
             
-            if self.stt_task and not self.stt_task.done():
-                self.stt_task.cancel()
+            if self.ui_task and not self.ui_task.done():
+                self.ui_task.cancel()
                 try:
-                    await self.stt_task
-                except asyncio.CancelledError: pass
-            
-            if self.llm_task and not self.llm_task.done():
-                self.llm_task.cancel()
-                try:
-                    await self.llm_task
+                    await self.ui_task
                 except asyncio.CancelledError: pass
 
             # 3. Purge Stale Audio & Data
@@ -83,10 +76,9 @@ class ConnectionManager:
 
             # 4. Register New
             self.active_socket = websocket
-            queues.on_interrupt = lambda: self._clear_browser_audio(websocket)
+            queues.on_interrupt = lambda ms=None: self._clear_browser_audio(websocket, ms)
             self.sender_task = asyncio.create_task(self._outbound_loop(websocket))
-            self.stt_task = asyncio.create_task(self._stt_loop(websocket))
-            self.llm_task = asyncio.create_task(self._llm_loop(websocket))
+            self.ui_task = asyncio.create_task(self._ui_loop(websocket))
             logger.debug("Client Connected.")
 
         # --- INBOUND LOOP ---
@@ -126,12 +118,13 @@ class ConnectionManager:
         elif event_type == "start":
             logger.debug(f"Stream Started: {data.get('streamSid')}")
 
-    async def _clear_browser_audio(self, websocket: WebSocket) -> None:
-        """Tell the browser to stop agent audio it has already been sent."""
+    async def _clear_browser_audio(self, websocket: WebSocket, ms: Optional[int] = None) -> None:
+        """Tell the browser to stop agent audio it has already been sent, and that it was cut off."""
         if websocket.client_state.name != "CONNECTED":
             return
         try:
             await websocket.send_json({"event": "clear"})
+            await websocket.send_json({"event": "interrupt", "ms": ms})
         except Exception as e:
             logger.debug(f"Couldn't send clear: {e}")
 
@@ -179,37 +172,20 @@ class ConnectionManager:
             logger.error(f"Outbound Stream Error: {e}")
             queues.speaking_until = 0.0
 
-    async def _stt_loop(self, websocket: WebSocket):
-        """Send STT results to the client."""
+    async def _ui_loop(self, websocket: WebSocket):
+        """Send UI events (transcripts, timings, ...) to the client in order."""
         try:
             while True:
-                text: str = await queues.stt_output.get()
-                if websocket.client_state.name == "CONNECTED":
-                    await websocket.send_json({
-                        "event": "stt",
-                        "text": text
-                    })
-                queues.stt_output.task_done()
+                event: dict = await queues.ui_events.get()
+                try:
+                    if websocket.client_state.name == "CONNECTED":
+                        await websocket.send_json(event)
+                finally:
+                    queues.ui_events.task_done()
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"STT Send Error: {e}")
-
-    async def _llm_loop(self, websocket: WebSocket):
-        """Send LLM responses to the client."""
-        try:
-            while True:
-                text: str = await queues.llm_output.get()
-                if websocket.client_state.name == "CONNECTED":
-                    await websocket.send_json({
-                        "event": "llm",
-                        "text": text
-                    })
-                queues.llm_output.task_done()
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            logger.error(f"LLM Send Error: {e}")
+            logger.error(f"UI Send Error: {e}")
 
     async def shutdown(self) -> None:
         """Gracefully stop any active connection and background tasks."""
@@ -222,21 +198,13 @@ class ConnectionManager:
                     pass
                 self.sender_task = None
             
-            if self.stt_task and not self.stt_task.done():
-                self.stt_task.cancel()
+            if self.ui_task and not self.ui_task.done():
+                self.ui_task.cancel()
                 try:
-                    await self.stt_task
+                    await self.ui_task
                 except asyncio.CancelledError:
                     pass
-                self.stt_task = None
-            
-            if self.llm_task and not self.llm_task.done():
-                self.llm_task.cancel()
-                try:
-                    await self.llm_task
-                except asyncio.CancelledError:
-                    pass
-                self.llm_task = None
+                self.ui_task = None
 
             if self.active_socket is not None:
                 try:

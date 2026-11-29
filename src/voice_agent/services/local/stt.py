@@ -7,7 +7,7 @@ from faster_whisper import WhisperModel
 
 from voice_agent.services.base import BaseService
 from voice_agent.config import settings
-from voice_agent.core.queue_manager import AudioChunk
+from voice_agent.core.queue_manager import AudioChunk, queues
 
 class STTService(BaseService):
     def __init__(
@@ -60,6 +60,7 @@ class STTService(BaseService):
             if text:
                 self.logger.warning(f"STT Result ({duration_ms:.1f} ms): '{text}'")
                 await self.output_queue.put(text)
+                queues.emit({"event": "timing", "stage": "stt", "ms": round(duration_ms)})
                 if self.ui_callback:
                     await self.ui_callback(text)
             else:

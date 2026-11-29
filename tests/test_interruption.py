@@ -1,17 +1,13 @@
 """Barge-in: the caller talking over the agent stops its audio quickly, in the
 browser too, without throwing away the reply to what the caller just said."""
 import asyncio
-import base64
-import dataclasses
-import json
 import time
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
-from fastapi import WebSocketDisconnect
 
+from tests.conftest import tone
 from voice_agent.api.websocket import ConnectionManager
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import AudioChunk, queues
@@ -19,76 +15,6 @@ from voice_agent.services.llm_base import BaseLLMService
 from voice_agent.services.vad import VADService
 
 RATE = settings.SAMPLE_RATE
-
-
-@pytest.fixture(autouse=True)
-def fresh_queues():
-    """New queues per test: asyncio queues stick to the event loop that first used them."""
-    for f in dataclasses.fields(queues):
-        if f.type is asyncio.Queue:
-            setattr(queues, f.name, asyncio.Queue())
-    queues.speaking_until = 0.0
-    queues.on_interrupt = None
-    yield
-    queues.speaking_until = 0.0
-    queues.on_interrupt = None
-
-
-# --- A fake browser on the other end of the WebSocket -----------------------
-
-class FakeBrowser:
-    def __init__(self):
-        self.client_state = SimpleNamespace(name="CONNECTED")
-        self.incoming: asyncio.Queue = asyncio.Queue()
-        self.events: list = []  # (monotonic time, message dict)
-
-    async def accept(self):
-        pass
-
-    async def close(self, code=1000, reason=""):
-        self.client_state = SimpleNamespace(name="DISCONNECTED")
-
-    async def receive_text(self):
-        message = await self.incoming.get()
-        if message is None:
-            raise WebSocketDisconnect()
-        return message
-
-    async def send_text(self, text):
-        self.events.append((time.monotonic(), json.loads(text)))
-
-    async def send_json(self, data):
-        self.events.append((time.monotonic(), data))
-
-    def audio_seconds(self) -> float:
-        samples = sum(
-            len(base64.b64decode(m["media"]["payload"])) // 2
-            for _, m in self.events if m["event"] == "media"
-        )
-        return samples / RATE
-
-    def clears(self) -> int:
-        return sum(1 for _, m in self.events if m["event"] == "clear")
-
-
-@pytest.fixture
-async def call():
-    browser = FakeBrowser()
-    manager = ConnectionManager()
-    task = asyncio.create_task(manager.handle_connection(browser))
-    await asyncio.sleep(0.01)
-    yield browser
-    await browser.incoming.put(None)
-    await asyncio.wait_for(task, 2)
-    await manager.shutdown()
-
-
-def tone(seconds: float, generation=None) -> AudioChunk:
-    return AudioChunk(
-        data=np.full(int(seconds * RATE), 0.1, dtype=np.float32),
-        sample_rate=RATE,
-        generation=queues.generation if generation is None else generation,
-    )
 
 
 # --- Sending agent audio ------------------------------------------------------

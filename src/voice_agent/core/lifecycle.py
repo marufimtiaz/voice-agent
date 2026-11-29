@@ -63,13 +63,13 @@ class ServiceManager:
     def _make_stt_callback(self):
         """Create callback for STT results to UI."""
         async def callback(text: str):
-            await queues.stt_output.put(text)
+            queues.emit({"event": "stt", "text": text})
         return callback
     
     def _make_llm_callback(self):
         """Create callback for LLM responses to UI."""
         async def callback(text: str):
-            await queues.llm_output.put(text)
+            queues.emit({"event": "llm", "text": text})
         return callback
 
     async def reset_agent_memory(self):
