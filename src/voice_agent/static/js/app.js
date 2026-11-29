@@ -1,5 +1,6 @@
 // The call page: holds the state, re-renders on every change and keeps the
-// appointment book in step with it. Task 13's call.js feeds dispatch().
+// appointment book in step with it. call.js feeds dispatch() during a call.
+import { Call } from './call.js';
 import { initialState, reduce } from './state.js';
 import { addDays, firstWorkingDay } from './schedule.js';
 import {
@@ -15,6 +16,7 @@ import { Trace } from './traces.js';
 const $ = (id) => document.getElementById(id);
 
 const els = {
+  callButton: $('callButton'),
   log: $('log'),
   scheduleDate: $('scheduleDate'),
   scheduleGrid: $('scheduleGrid'),
@@ -31,6 +33,7 @@ const traces = {
 };
 
 let state = initialState();
+let call = null;
 const days = new Map(); // date -> /api/schedule payload
 let scheduleError = null; // date whose fetch failed
 
@@ -107,6 +110,21 @@ function todayIso() {
 function step(n) {
   if (state.scheduleDate) dispatch({ event: 'show_date', date: addDays(state.scheduleDate, n) });
 }
+
+function onLevels({ caller, agent }) {
+  if (caller != null) traces.caller.push(caller);
+  if (agent != null) traces.agent.push(agent);
+}
+
+// start() must begin inside this handler: iOS only unlocks audio in a gesture.
+els.callButton.addEventListener('click', () => {
+  if (state.page === 'connecting' || state.page === 'in_call') {
+    call?.end();
+    return;
+  }
+  call = new Call({ dispatch, onLevels, onCut: () => traces.agent.markCut() });
+  call.start();
+});
 
 els.prev.addEventListener('click', () => step(-1));
 els.next.addEventListener('click', () => step(1));

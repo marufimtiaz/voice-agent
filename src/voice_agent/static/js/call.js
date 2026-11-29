@@ -1,0 +1,302 @@
+// One live call: microphone -> capture worklet -> /media-stream, and the agent's
+// audio back through a playback bus that also feeds the worklet as the echo
+// reference. Everything the page shows goes through dispatch().
+import { int16ToFloat, rms } from './dsp.js';
+import { lineBusyReason } from './state.js';
+
+const SERVER_RATE = 16000;
+const FRAME_SIZE = 512;
+const WORKLET_URL = '/static/js/capture-worklet.js';
+
+// getUserMedia failures, as the error reasons in state.js. A missing
+// navigator.mediaDevices (an insecure origin) throws a TypeError: the browser
+// is blocking the microphone, so it reads as "denied".
+export function micErrorReason(err) {
+  switch (err?.name) {
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'no_mic';
+    default:
+      return 'mic_denied';
+  }
+}
+
+// Int16 PCM (host order, little-endian on every target) -> base64.
+export function encodePcm(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+// base64 Int16LE from the server -> Float32 samples.
+export function decodePcm(b64) {
+  const bin = atob(b64);
+  const view = new DataView(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) view.setUint8(i, bin.charCodeAt(i));
+  const pcm = new Int16Array(bin.length >> 1);
+  for (let i = 0; i < pcm.length; i++) pcm[i] = view.getInt16(i * 2, true);
+  return int16ToFloat(pcm);
+}
+
+export class Call {
+  // onLevels receives { caller } or { agent }: an RMS level (0..1) each time
+  // one is measured. onCut fires when the server cuts the agent off.
+  constructor({ dispatch, onLevels = () => {}, onCut = () => {} }) {
+    this.dispatch = dispatch;
+    this.onLevels = onLevels;
+    this.onCut = onCut;
+    this.resumeButton = document.getElementById('resumeAudio');
+    this.ended = false;
+    this.sources = new Set();
+    this.nextStartTime = 0;
+    this.playing = false;
+    this.audioBlocked = false;
+    this.meterFrame = null;
+    this.resume = this.resume.bind(this);
+  }
+
+  // Call straight from the click handler: everything before the getUserMedia
+  // await runs inside the user's gesture, which iOS needs to unlock audio.
+  async start() {
+    this.dispatch({ event: 'call', phase: 'connecting' });
+
+    const ctx = new AudioContext(); // native rate: Firefox won't mix a mic into any other
+    this.ctx = ctx;
+    const audio = document.createElement('audio');
+    audio.autoplay = true;
+    audio.setAttribute('playsinline', '');
+    this.audio = audio;
+    ctx.resume().then(() => this.showResume(), () => {});
+    audio.play().catch(() => {}); // no source yet; this only unlocks the element
+    ctx.onstatechange = () => this.showResume();
+    this.resumeButton?.addEventListener('click', this.resume);
+
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (err) {
+      console.warn('getUserMedia failed:', err);
+      this.end(micErrorReason(err));
+      return;
+    }
+    if (this.ended) {
+      // Hung up while the permission prompt was open.
+      this.stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    try {
+      await ctx.audioWorklet.addModule(WORKLET_URL);
+    } catch (err) {
+      console.error('Loading the capture worklet failed:', err);
+      this.end('unreachable');
+      return;
+    }
+    if (this.ended) return;
+
+    this.buildGraph();
+    this.openSocket();
+    this.meterAgent();
+  }
+
+  buildGraph() {
+    const { ctx } = this;
+    this.mic = ctx.createMediaStreamSource(this.stream);
+    this.worklet = new AudioWorkletNode(ctx, 'capture', {
+      numberOfInputs: 2,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      channelCount: 1,
+      channelCountMode: 'explicit', // downmix both inputs to mono
+      processorOptions: { targetRate: SERVER_RATE, frameSize: FRAME_SIZE },
+    });
+    this.worklet.port.onmessage = ({ data }) => this.onWorkletMessage(data);
+    this.mic.connect(this.worklet, 0, 0);
+
+    // Playback bus: sources -> gain -> analyser -> <audio>. Playing through a
+    // media element lets the browser's and the OS's echo cancellers see it.
+    this.bus = ctx.createGain();
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 1024;
+    this.out = ctx.createMediaStreamDestination();
+    this.bus.connect(this.analyser);
+    this.analyser.connect(this.out);
+    this.bus.connect(this.worklet, 0, 1); // echo reference
+    this.audio.srcObject = this.out.stream;
+    this.playAudio();
+
+    // The worklet's output is silent. Routing it through a muted gain to the
+    // destination keeps it pulled in browsers that only render nodes reachable
+    // from the destination (we can't rule that out for WebKit).
+    this.keepAlive = ctx.createGain();
+    this.keepAlive.gain.value = 0;
+    this.worklet.connect(this.keepAlive);
+    this.keepAlive.connect(ctx.destination);
+  }
+
+  openSocket() {
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${scheme}://${location.host}/media-stream`);
+    this.ws = ws;
+    let opened = false;
+    ws.onopen = () => {
+      opened = true;
+      ws.send(JSON.stringify({ event: 'start', start: { streamSid: `browser-${Date.now()}` } }));
+      this.dispatch({ event: 'call', phase: 'in_call' });
+    };
+    ws.onerror = () => {
+      if (!opened) this.end('unreachable');
+    };
+    // end() detaches this handler first, so any close that gets here is unexpected.
+    ws.onclose = (ev) => this.end(lineBusyReason(ev.code));
+    ws.onmessage = (ev) => this.onServerMessage(ev.data);
+  }
+
+  onWorkletMessage(data) {
+    if (data.type === 'frame') {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ event: 'media', media: { payload: encodePcm(data.pcm) } }));
+      }
+    } else if (data.type === 'level') {
+      this.onLevels({ caller: data.mic });
+    }
+  }
+
+  onServerMessage(text) {
+    let ev;
+    try {
+      ev = JSON.parse(text);
+    } catch {
+      console.warn('Ignoring a message that is not JSON:', text);
+      return;
+    }
+    if (ev.event === 'media') {
+      this.schedule(ev.media.payload);
+    } else if (ev.event === 'clear') {
+      this.stopPlayback();
+      this.onCut();
+    } else {
+      this.dispatch(ev);
+    }
+  }
+
+  schedule(payload) {
+    const samples = decodePcm(payload);
+    if (!samples.length || this.ended) return;
+    const { ctx } = this;
+    const buffer = ctx.createBuffer(1, samples.length, SERVER_RATE);
+    buffer.getChannelData(0).set(samples);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.bus);
+    source.onended = () => {
+      this.sources.delete(source);
+      if (!this.sources.size) this.setPlaying(false);
+    };
+    this.nextStartTime = Math.max(this.nextStartTime, ctx.currentTime);
+    source.start(this.nextStartTime);
+    this.nextStartTime += buffer.duration;
+    this.sources.add(source);
+    this.setPlaying(true);
+  }
+
+  stopPlayback() {
+    for (const source of this.sources) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // already stopped
+      }
+      source.disconnect();
+    }
+    this.sources.clear();
+    this.nextStartTime = 0;
+    this.setPlaying(false);
+  }
+
+  setPlaying(playing) {
+    if (playing === this.playing) return;
+    this.playing = playing;
+    this.dispatch({ event: 'playback', playing });
+  }
+
+  meterAgent() {
+    const samples = new Float32Array(this.analyser.fftSize);
+    const tick = () => {
+      this.analyser.getFloatTimeDomainData(samples);
+      this.onLevels({ agent: rms(samples) });
+      this.meterFrame = requestAnimationFrame(tick);
+    };
+    this.meterFrame = requestAnimationFrame(tick);
+  }
+
+  playAudio() {
+    this.audio.play().then(
+      () => {
+        this.audioBlocked = false;
+        this.showResume();
+      },
+      (err) => {
+        // An autoplay policy can still refuse once the stream is attached.
+        if (err?.name === 'NotAllowedError') {
+          this.audioBlocked = true;
+          this.showResume();
+        }
+      },
+    );
+  }
+
+  // iOS suspends or interrupts the context (a phone call, Siri, the lock
+  // screen); it only comes back on a tap.
+  showResume() {
+    if (this.ended || !this.resumeButton) return;
+    const state = this.ctx.state;
+    this.resumeButton.hidden = !(this.audioBlocked || state === 'suspended' || state === 'interrupted');
+  }
+
+  resume() {
+    this.ctx.resume().then(() => this.showResume(), () => {});
+    this.playAudio();
+  }
+
+  // Hangs up and releases everything. With a reason (an error key from
+  // state.js) the page shows that error; without one the call just ends.
+  async end(reason) {
+    if (this.ended) return;
+    this.ended = true;
+
+    if (this.meterFrame != null) cancelAnimationFrame(this.meterFrame);
+    this.meterFrame = null;
+
+    if (this.ws) {
+      this.ws.onopen = this.ws.onerror = this.ws.onclose = this.ws.onmessage = null;
+      this.ws.close();
+    }
+
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stopPlayback();
+    if (this.worklet) {
+      this.worklet.port.onmessage = null;
+      this.worklet.port.close();
+    }
+    for (const node of [this.mic, this.worklet, this.bus, this.analyser, this.keepAlive]) {
+      node?.disconnect();
+    }
+
+    this.audio.pause();
+    this.audio.srcObject = null;
+
+    this.resumeButton?.removeEventListener('click', this.resume);
+    if (this.resumeButton) this.resumeButton.hidden = true;
+
+    this.dispatch(reason ? { event: 'call', phase: 'error', reason } : { event: 'call', phase: 'ended' });
+
+    this.ctx.onstatechange = null;
+    await this.ctx.close().catch(() => {});
+  }
+}
