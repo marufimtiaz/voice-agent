@@ -1,0 +1,64 @@
+// Pure schedule maths for the grid: no DOM, no globals.
+import { bookedKey } from './state.js';
+
+const STEP = 15;
+
+function toMinutes(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function toHHMM(min) {
+  const h = String(Math.floor(min / 60)).padStart(2, '0');
+  const m = String(min % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+function inHours(doctor, time) {
+  if (!doctor.hours) return false;
+  const t = toMinutes(time);
+  return t >= toMinutes(doctor.hours[0]) && t < toMinutes(doctor.hours[1]);
+}
+
+// Union of every doctor's working hours in 15-minute steps; [] if nobody works.
+export function buildRows(day) {
+  const working = day.doctors.filter((d) => d.hours);
+  if (!working.length) return [];
+  const start = Math.min(...working.map((d) => toMinutes(d.hours[0])));
+  const end = Math.max(...working.map((d) => toMinutes(d.hours[1])));
+  const rows = [];
+  for (let t = start; t < end; t += STEP) rows.push(toHHMM(t));
+  return rows;
+}
+
+// Priority: off, then new (booked this call), then checking (current focus), then taken.
+export function slotState(day, doctorName, time, { focus = null, bookedNow = [] } = {}) {
+  const doctor = day.doctors.find((d) => d.name === doctorName);
+  if (!doctor || !inHours(doctor, time)) return 'off';
+  if (bookedNow.includes(bookedKey(day.date, doctorName, time))) return 'new';
+  if (
+    focus &&
+    focus.date === day.date &&
+    focus.doctor === doctorName &&
+    focus.time === time
+  ) {
+    return 'checking';
+  }
+  return doctor.booked.includes(time) ? 'taken' : 'free';
+}
+
+function addDays(iso, n) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+// The first day from startIso (inclusive) on which any doctor works.
+export async function firstWorkingDay(fetchDay, startIso, maxDays = 7) {
+  let day;
+  for (let i = 0; i < maxDays; i++) {
+    day = await fetchDay(addDays(startIso, i));
+    if (day.doctors.some((d) => d.hours)) return day;
+  }
+  return day;
+}
