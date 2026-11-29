@@ -472,12 +472,14 @@ Note: `ToolCallingLLM` and `RaisingLLM` are small `BaseLLMService` subclasses in
   - `buildRows(day): string[]`: the union of all doctors' hours in 15-minute steps; `[]` if no one works.
   - `slotState(day, doctorName, time, {focus, bookedNow}): 'off'|'taken'|'free'|'checking'|'new'`
   - `async firstWorkingDay(fetchDay: (iso) => Promise<Day>, startIso: string, maxDays = 7): Promise<Day>`
+
+- Produces from `state.js` (ruling R3: not `schedule.js`):
   - `lineBusyReason(closeCode: number): 'line_busy'|'connection_lost'`, where 1013 → `line_busy`
 
 - [ ] **Step 1: Write the failing tests.**
   - The rules above, one test each.
   - `test_closed_day_has_no_rows`
-  - `test_line_busy_close_maps_to_error`
+  - `test_line_busy_close_maps_to_error` (in `tests/js/state.test.mjs`)
   - `test_first_working_day_skips_sunday`
   - `test_slot_states`: off outside hours, taken, checking from focus, new from `bookedNow` (takes priority over taken).
 - [ ] **Step 2: Run them.** Command: `node --test tests/js/`. Expected: FAIL.
