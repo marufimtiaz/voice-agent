@@ -196,3 +196,16 @@ async def test_reply_that_was_not_interrupted_is_spoken():
     await llm._reasoning_loop()
 
     assert llm.output_queue.get_nowait() == "Yes, he is."
+
+
+async def test_interrupt_reports_time_from_speech_over_agent(vad):
+    sent = []
+
+    async def capture(ms):
+        sent.append(ms)
+
+    queues.on_interrupt = capture
+    agent_speaks_for(10)
+    await hear(vad, 0.6)
+
+    assert len(sent) == 1 and isinstance(sent[0], int) and sent[0] >= 0

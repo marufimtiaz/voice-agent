@@ -3,7 +3,7 @@ import os
 import time
 import torch
 import numpy as np
-from typing import Any
+from typing import Any, Optional
 from voice_agent.services.base import BaseService
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import AudioChunk, queues
@@ -29,6 +29,7 @@ class VADService(BaseService):
         self.current_silence_windows = 0
         self.speech_windows = 0              # speech windows in the current segment
         self.started_over_agent = False      # segment began while the agent was talking
+        self.over_agent_onset: Optional[float] = None  # monotonic time of the first speech heard over the agent
         
         if model is None:
             project_root = os.getcwd()
@@ -82,11 +83,15 @@ class VADService(BaseService):
                     if not self.speech_buffer:
                         self.started_over_agent = queues.is_agent_speaking
                     self.speech_windows += 1
+                    now = time.monotonic()
+                    if queues.is_agent_speaking and self.over_agent_onset is None:
+                        self.over_agent_onset = now
 
                     # Barge-in: the caller has kept talking over the agent.
-                    if queues.is_agent_speaking and self.speech_windows >= self.barge_in_windows:
+                    if (self.over_agent_onset is not None and queues.is_agent_speaking
+                            and self.speech_windows >= self.barge_in_windows):
                         self.logger.debug(f"⚡ Interrupt! (Prob: {speech_prob:.2f})")
-                        await queues.interrupt()
+                        await queues.interrupt(round((now - self.over_agent_onset) * 1000))
 
                     self.speech_buffer.append(window)
                     
@@ -130,5 +135,6 @@ class VADService(BaseService):
                             self.current_silence_windows = 0
                             self.speech_windows = 0
                             self.started_over_agent = False
+                            self.over_agent_onset = None
 
             self.input_queue.task_done()
