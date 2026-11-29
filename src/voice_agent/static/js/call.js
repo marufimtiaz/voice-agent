@@ -83,6 +83,7 @@ export class Call {
     this.aecMode = aecMode; // the mode asked for
     this.micMode = aecMode; // the mode the mic (and so the worklet) is actually in
     this.track = null;
+    this.switching = null; // the mic switch under way, if any
     this.resume = this.resume.bind(this);
   }
 
@@ -159,28 +160,52 @@ export class Call {
     if (this.worklet) await this.applyMicMode();
   }
 
-  // Brings the mic's echoCancellation in line with aecMode: applyConstraints if
-  // the browser honours it, otherwise a fresh getUserMedia, reconnected to the
-  // worklet. Chromium can resolve applyConstraints without changing the
-  // processing, so the setting is checked where the browser reports it. The
-  // worklet is told only once the mic is in the new mode, so there is never a
-  // stretch with no canceller, or with ours adapting to the browser's output.
+  // Brings the mic's echoCancellation in line with aecMode, one switch at a
+  // time: a click while a switch is under way only changes aecMode, and the
+  // running loop goes on to it once the current switch has landed. Running two
+  // at once could leave the mic in one mode and the worklet in the other.
   async applyMicMode() {
-    const mode = this.aecMode;
-    if (mode === this.micMode) return;
+    if (this.switching) return this.switching;
+    this.switching = (async () => {
+      try {
+        while (!this.ended && this.aecMode !== this.micMode) {
+          if (!(await this.switchMicTo(this.aecMode))) break;
+        }
+      } finally {
+        this.switching = null;
+      }
+    })();
+    return this.switching;
+  }
+
+  // One switch of the mic to `mode`: applyConstraints if the browser honours
+  // it, otherwise a fresh getUserMedia, reconnected to the worklet. Chromium can
+  // resolve applyConstraints without changing the processing, so the setting is
+  // checked where the browser reports it. The worklet is told only once the mic
+  // is in the new mode, so there is never a stretch with no canceller, or with
+  // ours adapting to the browser's output. Returns false if the switch failed.
+  // A switch already under way is finished even if aecMode has moved on, so
+  // micMode always says what the mic is really doing.
+  async switchMicTo(mode) {
     const constraints = micConstraints(mode);
     const track = this.stream.getAudioTracks()[0];
     try {
       await track.applyConstraints(constraints.audio);
       const actual = track.getSettings?.().echoCancellation;
       if (actual === undefined || actual === constraints.audio.echoCancellation) {
-        if (!this.ended && mode === this.aecMode) this.micSwitched(mode);
-        return;
+        if (!this.ended) this.micSwitched(mode);
+        return true;
       }
     } catch (err) {
       console.warn('applyConstraints failed, re-acquiring the mic:', err);
     }
-    if (this.ended || mode !== this.aecMode) return; // a later switch takes over
+    if (this.ended) return false;
+    if (mode !== this.aecMode) {
+      // Asked to switch back meanwhile: no new mic needed, just undo whatever
+      // the constraint change may have half-applied to this one.
+      await track.applyConstraints(micConstraints(this.micMode).audio).catch(() => {});
+      return true;
+    }
 
     let stream;
     try {
@@ -188,11 +213,11 @@ export class Call {
     } catch (err) {
       console.warn('Re-acquiring the mic failed:', err);
       this.switchFailed(err);
-      return;
+      return false;
     }
-    if (this.ended || mode !== this.aecMode) {
+    if (this.ended) {
       stream.getTracks().forEach((t) => t.stop());
-      return;
+      return false;
     }
     this.watchTrack(null); // stopping the old track isn't the mic going away
     this.stream.getTracks().forEach((t) => t.stop());
@@ -202,6 +227,7 @@ export class Call {
     this.mic = this.ctx.createMediaStreamSource(stream);
     this.mic.connect(this.worklet, 0, 0);
     this.micSwitched(mode);
+    return true;
   }
 
   // The mic is in `mode` now: the worklet follows.
@@ -224,6 +250,7 @@ export class Call {
       .getAudioTracks()[0]
       ?.applyConstraints(micConstraints(kept).audio)
       .catch(() => {});
+    if (this.aecMode === kept) return; // switched back meanwhile: nothing was lost
     this.aecMode = kept;
     if (kept === 'browser') this.dispatch({ event: 'erle', db: null });
     this.onAecMode(kept);

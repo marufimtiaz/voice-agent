@@ -319,3 +319,89 @@ for (const [name, secure, mediaDevices] of [
     assert.deepEqual(actions.at(-1), { event: 'call', phase: 'error', reason: 'insecure' });
   });
 }
+
+// ---------- switching again before a switch has finished ----------
+
+// A track whose applyConstraints resolves only when the test says so.
+function gatedTrack(settings) {
+  const gates = [];
+  const track = fakeTrack(settings, (c) => {
+    return new Promise((resolve) => {
+      gates.push(() => {
+        settings.echoCancellation = c.echoCancellation;
+        resolve();
+      });
+    });
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  // Lets every pending applyConstraints through, one at a time, until none are left.
+  track.drain = async () => {
+    for (let i = 0; i < 10; i++) {
+      await tick();
+      while (gates.length) gates.shift()();
+    }
+    await tick();
+  };
+  return track;
+}
+
+const lastMode = (posted) => posted.filter((m) => m.type === 'mode').at(-1)?.aec;
+
+test('switching_back_before_the_first_switch_lands_leaves_the_mic_and_worklet_agreeing', async () => {
+  const settings = { echoCancellation: false };
+  const track = gatedTrack(settings);
+  const { call, posted } = fakeCall({ track, getUserMedia: () => assert.fail('constraints apply') });
+
+  const first = call.setAecMode('browser');
+  const second = call.setAecMode('ours'); // clicked again while the first is still applying
+  await track.drain();
+  await Promise.all([first, second]);
+
+  assert.equal(call.aecMode, 'ours');
+  assert.equal(call.micMode, 'ours');
+  assert.equal(settings.echoCancellation, false, "the browser's canceller is off again");
+  assert.notEqual(lastMode(posted), 'browser');
+});
+
+test('three_quick_switches_end_in_the_last_mode_asked_for', async () => {
+  const settings = { echoCancellation: false };
+  const track = gatedTrack(settings);
+  const { call, posted } = fakeCall({ track, getUserMedia: () => assert.fail('constraints apply') });
+
+  const runs = [call.setAecMode('browser'), call.setAecMode('ours'), call.setAecMode('browser')];
+  await track.drain();
+  await Promise.all(runs);
+
+  assert.equal(call.micMode, 'browser');
+  assert.equal(settings.echoCancellation, true);
+  assert.equal(lastMode(posted), 'browser');
+});
+
+test('switching_back_while_the_mic_is_being_reopened_ends_on_a_mic_in_the_last_mode', async () => {
+  // Chromium: applyConstraints never changes the setting, so every switch reopens the mic.
+  const first = fakeTrack({ echoCancellation: false });
+  const opened = [];
+  let release;
+  const { call, posted } = fakeCall({
+    track: first,
+    getUserMedia: async (c) => {
+      const track = fakeTrack({ echoCancellation: c.audio.echoCancellation });
+      opened.push(track);
+      if (opened.length === 1) await new Promise((r) => (release = r));
+      return streamOf(track);
+    },
+  });
+
+  const toBrowser = call.setAecMode('browser');
+  await new Promise((r) => setTimeout(r, 0)); // now waiting on the new mic
+  const toOurs = call.setAecMode('ours');
+  release();
+  await Promise.all([toBrowser, toOurs]);
+
+  const live = call.stream.getAudioTracks()[0];
+  assert.equal(live.getSettings().echoCancellation, false);
+  assert.equal(call.micMode, 'ours');
+  assert.equal(lastMode(posted), 'ours');
+  assert.equal(opened.filter((t) => !t.stopped).length, 1, 'only one mic left open');
+  assert.ok(!first.stopped || live !== first);
+});
