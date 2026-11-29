@@ -119,13 +119,19 @@ function onLevels({ caller, agent }) {
   if (agent != null) traces.agent.push(agent);
 }
 
+// A switch that couldn't get the mic it needed went back to the old mode.
+function onAecMode(mode) {
+  aecMode = mode;
+  renderAecToggle(els.aecToggle, aecMode);
+}
+
 // start() must begin inside this handler: iOS only unlocks audio in a gesture.
 els.callButton.addEventListener('click', () => {
   if (state.page === 'connecting' || state.page === 'in_call') {
     call?.end();
     return;
   }
-  call = new Call({ dispatch, onLevels, onCut: () => traces.agent.markCut(), aecMode });
+  call = new Call({ dispatch, onLevels, onCut: () => traces.agent.markCut(), onAecMode, aecMode });
   call.start();
 });
 

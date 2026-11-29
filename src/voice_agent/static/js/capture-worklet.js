@@ -41,7 +41,12 @@ class CaptureProcessor extends AudioWorkletProcessor {
   setMode(aec) {
     const ours = aec !== 'browser';
     if (ours === this.ours) return;
+    const first = this.ours === undefined;
     this.ours = ours;
+    // The gate's coupling was learned on what the old mode left of the echo
+    // (our canceller's residual is ~30 dB below the browser-cancelled echo):
+    // start it over, or the louder echo passes as talk-over.
+    if (!first) this.gate.reset();
     if (ours) {
       // Whatever the filter learned last time is stale: the echo path, and the
       // browser's processing in front of it, have changed since.

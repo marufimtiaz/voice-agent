@@ -105,6 +105,7 @@ function entryNode(entry) {
     if (ev.ms != null) node.append(' ', make('span', 'tool-meta', `· ${formatMs(ev.ms)}`));
     return node;
   }
+  if (entry.kind === 'note') return make('div', 'entry entry-note', entry.text);
   if (entry.kind === 'holding') {
     const node = make('div', 'entry entry-holding', entry.text);
     if (entry.cutOff) node.append(cutTag());

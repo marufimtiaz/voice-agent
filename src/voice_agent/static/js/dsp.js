@@ -150,6 +150,17 @@ export class EchoGate {
     return this._attenuating;
   }
 
+  // Forgets the learned coupling and the reference history, as if new. For when
+  // what's in front of the gate changes (a switch of echo canceller): a coupling
+  // learned on a small residual would make the full echo look like talk-over,
+  // and the gate only relearns from frames that look like echo alone.
+  reset() {
+    this.history.fill(0);
+    this.next = 0;
+    this.coupling = 1.0;
+    this._attenuating = false;
+  }
+
   // Returns the output frame. The returned array is reused by the next call.
   process(mic, ref) {
     this.history[this.next] = meanSquare(ref);

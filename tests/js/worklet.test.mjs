@@ -221,3 +221,79 @@ test('test_worklet_posts_erle_in_ours_mode_only', () => {
   run(ours, mic, ref);
   assert.equal(ours.port.posted.slice(before).filter((m) => m.type === 'erle').length, 0);
 });
+
+// Feeds mic/ref from `fromSec` to `toSec` (continuing a run), returning the frames posted meanwhile.
+function runSpan(proc, mic, ref, fromSec, toSec) {
+  const before = proc.port.posted.length;
+  const start = Math.round(fromSec * SAMPLE_RATE);
+  const stop = Math.round(toSec * SAMPLE_RATE);
+  for (let off = start; off + BLOCK <= stop; off += BLOCK) {
+    globalThis.currentTime = off / SAMPLE_RATE;
+    proc.process([[mic.subarray(off, off + BLOCK)], [ref.subarray(off, off + BLOCK)]], [[new Float32Array(BLOCK)]]);
+  }
+  return proc.port.posted.slice(before).filter((m) => m.type === 'frame');
+}
+
+// Echo removed (dB) by the frames posted from `fromSec` to `toSec`, given that
+// `frames` started at `baseSec`.
+function reductionDb(mic, frames, baseSec, fromSec, toSec) {
+  const first = Math.ceil(((fromSec - baseSec) * 16000) / 512);
+  const last = Math.floor(((toSec - baseSec) * 16000) / 512);
+  let s = 0;
+  let n = 0;
+  for (const f of frames.slice(first, last)) {
+    const x = int16ToFloat(new Int16Array(f.pcm));
+    for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+    n += x.length;
+  }
+  return 10 * Math.log10(meanSquare(mic, fromSec * SAMPLE_RATE, toSec * SAMPLE_RATE) / (s / n));
+}
+
+test('test_worklet_switching_ours_to_browser_mid_reply_keeps_the_gate_working', () => {
+  // The worst case of this switch: the gate learned its coupling on our
+  // canceller's tiny residual, then the raw echo arrives at full level (a
+  // browser canceller that removes little). Without a reset the gate takes all
+  // of it for the caller talking over the agent and passes it: 0.3 dB here.
+  // Reset, it does what a fresh gate does with raw echo. (The gate alone can't
+  // remove 20 dB of raw echo; M1 relies on a browser canceller in front, and
+  // call.js only switches the worklet once the mic has it on.)
+  const ref = speechLike(7, 0.1, 5);
+  const mic = echoOf(ref);
+  const proc = makeProcessor();
+  setMode(proc, 'ours');
+  runSpan(proc, mic, ref, 0, 4);
+  setMode(proc, 'browser');
+  const frames = runSpan(proc, mic, ref, 4, 7);
+  const db = reductionDb(mic, frames, 4, 4.5, 7);
+  assert.ok(db >= 5, `echo after the switch reduced by ${db.toFixed(1)} dB`);
+});
+
+test('test_worklet_switching_browser_to_ours_mid_reply_keeps_the_echo_out', () => {
+  // In 'browser' mode the mic hears the echo 20 dB down (the browser's canceller);
+  // after the switch it hears all of it while our filter starts from scratch.
+  // A coupling learned on the quiet echo would pass the loud one as talk-over;
+  // reset, the gate holds it while the filter converges (8 dB without the reset).
+  const ref = speechLike(7, 0.1, 5);
+  const raw = echoOf(ref);
+  const mic = raw.map((v, i) => (i < 4 * SAMPLE_RATE ? 0.1 * v : v));
+  const proc = makeProcessor();
+  setMode(proc, 'browser');
+  runSpan(proc, mic, ref, 0, 4);
+  setMode(proc, 'ours');
+  const frames = runSpan(proc, mic, ref, 4, 7);
+  const db = reductionDb(mic, frames, 4, 4, 5);
+  assert.ok(db >= 20, `echo in the first second after the switch reduced by ${db.toFixed(1)} dB`);
+});
+
+test('test_worklet_resets_the_gate_on_a_real_mode_change_only', () => {
+  const proc = makeProcessor();
+  setMode(proc, 'ours');
+  proc.gate.coupling = 1e-3;
+  setMode(proc, 'ours'); // no change: keep what it learned
+  assert.equal(proc.gate.coupling, 1e-3);
+  setMode(proc, 'browser');
+  assert.equal(proc.gate.coupling, 1);
+  proc.gate.coupling = 0.2;
+  setMode(proc, 'ours');
+  assert.equal(proc.gate.coupling, 1);
+});

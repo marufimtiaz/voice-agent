@@ -389,6 +389,15 @@ button {
   vertical-align: 0.15em;
 }
 
+.entry-note {
+  font-family: var(--mono);
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  color: var(--dim);
+  border-left: 2px solid var(--rule-2);
+  padding-left: 8px;
+}
+
 .entry-error {
   font-size: var(--fs-caption);
   line-height: 1.45;

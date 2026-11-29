@@ -9,17 +9,27 @@ const FRAME_SIZE = 512;
 const WORKLET_URL = '/static/js/capture-worklet.js';
 
 // getUserMedia failures, as the error reasons in state.js. A missing
-// navigator.mediaDevices (an insecure origin) throws a TypeError: the browser
-// is blocking the microphone, so it reads as "denied".
+// navigator.mediaDevices (an insecure origin) throws a TypeError; start()
+// checks for that up front, but a TypeError still means the same thing.
 export function micErrorReason(err) {
+  if (err instanceof TypeError) return 'insecure';
   switch (err?.name) {
     case 'NotFoundError':
     case 'OverconstrainedError':
       return 'no_mic';
+    case 'NotReadableError': // another app holds the device
+    case 'AbortError':
+      return 'mic_busy';
     default:
       return 'mic_denied';
   }
 }
+
+// What the page says when an echo canceller switch can't get the mic it needs.
+const SWITCH_FAILED_NOTE = {
+  ours: "Couldn't switch to the browser's echo canceller, so ours is still on.",
+  browser: "Couldn't switch to our echo canceller, so the browser's is still on.",
+};
 
 // Capture constraints for an echo canceller mode: 'ours' (our EchoCanceller in
 // the worklet) needs the browser's off, since two cancellers fight each other.
@@ -57,10 +67,12 @@ export class Call {
   // onLevels receives { caller } or { agent }: an RMS level (0..1) each time
   // one is measured. onCut fires when the server cuts the agent off. aecMode is
   // the echo canceller to start with: 'ours' or 'browser' (see setAecMode).
-  constructor({ dispatch, onLevels = () => {}, onCut = () => {}, aecMode = 'ours' }) {
+  // onAecMode fires when a switch fails and the mode goes back.
+  constructor({ dispatch, onLevels = () => {}, onCut = () => {}, onAecMode = () => {}, aecMode = 'ours' }) {
     this.dispatch = dispatch;
     this.onLevels = onLevels;
     this.onCut = onCut;
+    this.onAecMode = onAecMode;
     this.resumeButton = document.getElementById('resumeAudio');
     this.ended = false;
     this.sources = new Set();
@@ -68,7 +80,9 @@ export class Call {
     this.playing = false;
     this.audioBlocked = false;
     this.meterFrame = null;
-    this.aecMode = aecMode;
+    this.aecMode = aecMode; // the mode asked for
+    this.micMode = aecMode; // the mode the mic (and so the worklet) is actually in
+    this.track = null;
     this.resume = this.resume.bind(this);
   }
 
@@ -82,11 +96,20 @@ export class Call {
     const audio = document.createElement('audio');
     audio.autoplay = true;
     audio.setAttribute('playsinline', '');
+    // The OS can pause it (an iOS route change or interruption): offer the tap.
+    audio.onpause = () => this.onAudioPause();
     this.audio = audio;
     ctx.resume().then(() => this.showResume(), () => {});
     audio.play().catch(() => {}); // no source yet; this only unlocks the element
     ctx.onstatechange = () => this.showResume();
     this.resumeButton?.addEventListener('click', this.resume);
+
+    // Over plain http (other than localhost) there is no navigator.mediaDevices:
+    // nothing to allow, the page has to be opened over HTTPS.
+    if (globalThis.isSecureContext === false || !navigator.mediaDevices?.getUserMedia) {
+      this.end('insecure');
+      return;
+    }
 
     const mode = this.aecMode;
     try {
@@ -101,6 +124,8 @@ export class Call {
       this.stream.getTracks().forEach((t) => t.stop());
       return;
     }
+    this.micMode = mode;
+    this.watchTrack(this.stream.getAudioTracks()[0]);
 
     try {
       await ctx.audioWorklet.addModule(WORKLET_URL);
@@ -131,22 +156,27 @@ export class Call {
     this.aecMode = mode;
     // Only our canceller is measured; with the browser's the readout is a dash.
     if (mode === 'browser') this.dispatch({ event: 'erle', db: null });
-    this.worklet?.port.postMessage({ type: 'mode', aec: mode });
     if (this.worklet) await this.applyMicMode();
   }
 
   // Brings the mic's echoCancellation in line with aecMode: applyConstraints if
   // the browser honours it, otherwise a fresh getUserMedia, reconnected to the
   // worklet. Chromium can resolve applyConstraints without changing the
-  // processing, so the setting is checked where the browser reports it.
+  // processing, so the setting is checked where the browser reports it. The
+  // worklet is told only once the mic is in the new mode, so there is never a
+  // stretch with no canceller, or with ours adapting to the browser's output.
   async applyMicMode() {
     const mode = this.aecMode;
+    if (mode === this.micMode) return;
     const constraints = micConstraints(mode);
     const track = this.stream.getAudioTracks()[0];
     try {
       await track.applyConstraints(constraints.audio);
       const actual = track.getSettings?.().echoCancellation;
-      if (actual === undefined || actual === constraints.audio.echoCancellation) return;
+      if (actual === undefined || actual === constraints.audio.echoCancellation) {
+        if (!this.ended && mode === this.aecMode) this.micSwitched(mode);
+        return;
+      }
     } catch (err) {
       console.warn('applyConstraints failed, re-acquiring the mic:', err);
     }
@@ -157,18 +187,61 @@ export class Call {
       stream = await navigator.mediaDevices.getUserMedia(constraints);
     } catch (err) {
       console.warn('Re-acquiring the mic failed:', err);
-      this.end(micErrorReason(err));
+      this.switchFailed(err);
       return;
     }
     if (this.ended || mode !== this.aecMode) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
+    this.watchTrack(null); // stopping the old track isn't the mic going away
     this.stream.getTracks().forEach((t) => t.stop());
     this.stream = stream;
+    this.watchTrack(stream.getAudioTracks()[0]);
     this.mic.disconnect();
     this.mic = this.ctx.createMediaStreamSource(stream);
     this.mic.connect(this.worklet, 0, 0);
+    this.micSwitched(mode);
+  }
+
+  // The mic is in `mode` now: the worklet follows.
+  micSwitched(mode) {
+    this.micMode = mode;
+    this.worklet.port.postMessage({ type: 'mode', aec: mode });
+  }
+
+  // A switch couldn't get a mic in the new mode. The old one still works, so
+  // the call goes on in the old mode, unless that mic has gone too.
+  switchFailed(err) {
+    if (this.ended) return;
+    if (this.stream.getAudioTracks()[0]?.readyState === 'ended') {
+      this.end(micErrorReason(err));
+      return;
+    }
+    const kept = this.micMode;
+    // A failed constraint change may have left something half-applied.
+    this.stream
+      .getAudioTracks()[0]
+      ?.applyConstraints(micConstraints(kept).audio)
+      .catch(() => {});
+    this.aecMode = kept;
+    if (kept === 'browser') this.dispatch({ event: 'erle', db: null });
+    this.onAecMode(kept);
+    this.dispatch({ event: 'note', text: SWITCH_FAILED_NOTE[kept] });
+  }
+
+  // Ends the call if this mic track ends (unplugged, or taken by another app);
+  // null stops watching.
+  watchTrack(track) {
+    if (this.track) this.track.onended = null;
+    this.track = track ?? null;
+    if (this.track) this.track.onended = () => this.end('connection_lost');
+  }
+
+  onAudioPause() {
+    if (this.ended) return;
+    this.audioBlocked = true;
+    this.showResume();
   }
 
   buildGraph() {
@@ -180,7 +253,8 @@ export class Call {
       outputChannelCount: [1],
       channelCount: 1,
       channelCountMode: 'explicit', // downmix both inputs to mono
-      processorOptions: { targetRate: SERVER_RATE, frameSize: FRAME_SIZE, aec: this.aecMode },
+      // The mode the mic was opened in; a switch made meanwhile follows in start().
+      processorOptions: { targetRate: SERVER_RATE, frameSize: FRAME_SIZE, aec: this.micMode },
     });
     this.worklet.port.onmessage = ({ data }) => this.onWorkletMessage(data);
     this.mic.connect(this.worklet, 0, 0);
@@ -349,6 +423,7 @@ export class Call {
       this.ws.close();
     }
 
+    this.watchTrack(null);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stopPlayback();
     if (this.worklet) {
@@ -359,6 +434,7 @@ export class Call {
       node?.disconnect();
     }
 
+    this.audio.onpause = null;
     this.audio.pause();
     this.audio.srcObject = null;
 

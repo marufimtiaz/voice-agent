@@ -9,6 +9,9 @@ export const ERROR_COPY = {
   line_busy: 'Someone else is on a call right now. Try again in a minute.',
   connection_lost: 'The call dropped. Start it again to reconnect.',
   unreachable: "Can't reach the receptionist server. Check it's running, then try again.",
+  insecure:
+    'The microphone only works over HTTPS or on localhost. Open the page that way, then start the call again.',
+  mic_busy: 'Your microphone is in use by another app. Close it, then start the call again.',
 };
 
 const EMPTY_READOUTS = { stt: null, llm: null, stop: null, erle: null };
@@ -103,6 +106,9 @@ export function reduce(state, ev) {
   switch (ev.event) {
     case 'stt':
       return { ...state, log: [...state.log, { kind: 'caller', text: ev.text }] };
+    case 'note':
+      // Something the page itself reports mid-call, e.g. a canceller switch that failed.
+      return { ...state, log: [...state.log, { kind: 'note', text: ev.text }] };
     case 'llm':
       return {
         ...state,

@@ -10,8 +10,11 @@ test('mic_error_reasons', () => {
   assert.equal(micErrorReason(named('SecurityError')), 'mic_denied');
   assert.equal(micErrorReason(named('NotFoundError')), 'no_mic');
   assert.equal(micErrorReason(named('OverconstrainedError')), 'no_mic');
-  // No mediaDevices at all (an insecure origin): the browser is blocking the mic.
-  assert.equal(micErrorReason(new TypeError('getUserMedia is undefined')), 'mic_denied');
+  // Another app holds the microphone (common on Windows), or the browser gave up opening it.
+  assert.equal(micErrorReason(named('NotReadableError')), 'mic_busy');
+  assert.equal(micErrorReason(named('AbortError')), 'mic_busy');
+  // No mediaDevices at all: an insecure origin, where only HTTPS helps.
+  assert.equal(micErrorReason(new TypeError('getUserMedia is undefined')), 'insecure');
 });
 
 test('pcm_base64_round_trip', () => {
@@ -33,16 +36,20 @@ test('mic_constraints_turn_the_browser_canceller_off_for_ours', () => {
 
 // ---------- setAecMode, against stand-ins for the browser's audio objects ----------
 
-function fakeTrack(settings, applyConstraints) {
+function fakeTrack(settings, applyConstraints, seq = []) {
   return {
     stopped: false,
+    readyState: 'live',
+    onended: null,
     applied: [],
     stop() {
       this.stopped = true;
+      this.readyState = 'ended';
     },
     getSettings: () => settings,
     async applyConstraints(c) {
       this.applied.push(c);
+      seq.push('apply');
       return applyConstraints?.call(this, c);
     },
   };
@@ -50,19 +57,32 @@ function fakeTrack(settings, applyConstraints) {
 
 const streamOf = (track) => ({ getTracks: () => [track], getAudioTracks: () => [track] });
 
-function fakeCall({ track, getUserMedia }) {
+function fakeCall({ track, getUserMedia, seq = [] }) {
   globalThis.document ??= { getElementById: () => null };
   Object.defineProperty(globalThis, 'navigator', {
     value: { mediaDevices: { getUserMedia } },
     configurable: true,
   });
   const actions = [];
-  const call = new Call({ dispatch: (a) => actions.push(a) });
+  const modes = [];
+  const call = new Call({ dispatch: (a) => actions.push(a), onAecMode: (m) => modes.push(m) });
   const posted = [];
   const sources = [];
   call.stream = streamOf(track);
-  call.worklet = { port: { postMessage: (m) => posted.push(m) } };
+  call.worklet = {
+    port: {
+      postMessage: (m) => {
+        posted.push(m);
+        seq.push('post');
+      },
+      close() {},
+    },
+    disconnect() {},
+  };
+  call.audio = { pause() {}, srcObject: null };
   call.ctx = {
+    state: 'running',
+    close: async () => {},
     createMediaStreamSource(stream) {
       const node = {
         stream,
@@ -70,6 +90,7 @@ function fakeCall({ track, getUserMedia }) {
         disconnected: false,
         connect(...args) {
           this.connected.push(args);
+          seq.push('connect');
         },
         disconnect() {
           this.disconnected = true;
@@ -80,21 +101,29 @@ function fakeCall({ track, getUserMedia }) {
     },
   };
   call.mic = call.ctx.createMediaStreamSource(call.stream);
-  return { call, actions, posted, sources };
+  call.watchTrack(track);
+  seq.length = 0;
+  return { call, actions, posted, sources, modes };
 }
 
-test('set_aec_mode_tells_the_worklet_then_applies_constraints', async () => {
+test('set_aec_mode_applies_constraints_then_tells_the_worklet', async () => {
+  // The worklet switches only once the mic is in the new mode: switching it
+  // first leaves a window with no canceller at all (ours -> browser) or with
+  // ours adapting to the browser-cancelled echo (browser -> ours).
   const settings = { echoCancellation: false };
+  const seq = [];
   const track = fakeTrack(settings, (c) => {
     settings.echoCancellation = c.echoCancellation;
-  });
+  }, seq);
   const { call, actions, posted, sources } = fakeCall({
     track,
+    seq,
     getUserMedia: () => assert.fail('no re-acquire when the constraints apply'),
   });
   assert.equal(call.aecMode, 'ours');
 
   await call.setAecMode('browser');
+  assert.deepEqual(seq, ['apply', 'post']);
   assert.deepEqual(posted, [{ type: 'mode', aec: 'browser' }]);
   assert.deepEqual(track.applied, [micConstraints('browser').audio]);
   // The browser's canceller isn't measured: the readout goes back to a dash.
@@ -113,8 +142,10 @@ test('set_aec_mode_reacquires_the_mic_when_constraints_fail', async (t) => {
   });
   const fresh = fakeTrack({ echoCancellation: true });
   const requested = [];
-  const { call, sources } = fakeCall({
+  const seq = [];
+  const { call, sources, posted } = fakeCall({
     track: old,
+    seq,
     getUserMedia: async (c) => {
       requested.push(c);
       return streamOf(fresh);
@@ -125,10 +156,78 @@ test('set_aec_mode_reacquires_the_mic_when_constraints_fail', async (t) => {
   assert.deepEqual(requested, [micConstraints('browser')]);
   assert.ok(old.stopped, 'the old track is released');
   assert.equal(call.stream.getAudioTracks()[0], fresh);
-  // The new mic replaces the old one on the worklet's first input.
+  // The new mic replaces the old one on the worklet's first input...
   assert.ok(sources[0].disconnected);
   assert.equal(sources[1].stream, call.stream);
   assert.deepEqual(sources[1].connected, [[call.worklet, 0, 0]]);
+  // ...and only then is the worklet told.
+  assert.deepEqual(seq.slice(-2), ['connect', 'post']);
+  assert.deepEqual(posted, [{ type: 'mode', aec: 'browser' }]);
+  // The ended watch moves to the new track.
+  assert.equal(old.onended, null);
+  assert.equal(typeof fresh.onended, 'function');
+});
+
+test('a_failed_reacquire_keeps_the_call_and_reverts_the_mode', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const old = fakeTrack({ echoCancellation: false }); // Chromium: the setting doesn't change
+  const { call, actions, posted, modes } = fakeCall({
+    track: old,
+    getUserMedia: async () => {
+      throw named('NotReadableError');
+    },
+  });
+
+  await call.setAecMode('browser');
+  assert.equal(call.ended, false, 'the call keeps going');
+  assert.ok(!old.stopped, 'the old mic is kept');
+  assert.equal(call.stream.getAudioTracks()[0], old);
+  assert.equal(call.aecMode, 'ours');
+  assert.deepEqual(modes, ['ours'], 'the page toggle goes back');
+  assert.ok(!posted.some((m) => m.type === 'mode' && m.aec === 'browser'), 'the worklet never switched');
+  assert.ok(!actions.some((a) => a.event === 'call'), 'no error');
+  assert.ok(actions.some((a) => a.event === 'note' && /canceller/i.test(a.text)), 'a note in the log');
+});
+
+test('a_failed_reacquire_ends_the_call_if_the_old_mic_is_gone_too', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const old = fakeTrack({ echoCancellation: false });
+  const { call, actions } = fakeCall({
+    track: old,
+    getUserMedia: async () => {
+      old.readyState = 'ended'; // unplugged meanwhile
+      throw named('NotFoundError');
+    },
+  });
+
+  await call.setAecMode('browser');
+  assert.equal(call.ended, true);
+  assert.deepEqual(actions.at(-1), { event: 'call', phase: 'error', reason: 'no_mic' });
+});
+
+test('the_mic_track_ending_ends_the_call', async () => {
+  const track = fakeTrack({ echoCancellation: false });
+  const { call, actions } = fakeCall({ track, getUserMedia: async () => assert.fail() });
+  track.readyState = 'ended';
+  track.onended();
+  assert.equal(call.ended, true);
+  assert.deepEqual(actions.at(-1), { event: 'call', phase: 'error', reason: 'connection_lost' });
+  assert.equal(track.onended, null, 'detached when hanging up');
+});
+
+test('the_audio_element_pausing_in_a_call_offers_resume', async () => {
+  const button = { hidden: true, addEventListener() {}, removeEventListener() {} };
+  globalThis.document = { getElementById: (id) => (id === 'resumeAudio' ? button : null) };
+  const call = new Call({ dispatch: () => {} });
+  call.ctx = { state: 'running' };
+  call.onAudioPause();
+  assert.equal(button.hidden, false);
+  // Not after the call has ended (end() pauses the element itself).
+  button.hidden = true;
+  call.ended = true;
+  call.onAudioPause();
+  assert.equal(button.hidden, true);
+  globalThis.document = { getElementById: () => null };
 });
 
 test('set_aec_mode_reacquires_when_the_setting_does_not_change', async () => {
@@ -155,9 +254,19 @@ test('start_ends_the_call_when_setting_up_the_graph_throws', async (t) => {
     },
     configurable: true,
   });
+  let audio;
   globalThis.document = {
     getElementById: () => null,
-    createElement: () => ({ setAttribute() {}, play: async () => {}, pause() {} }),
+    createElement: () =>
+      (audio = {
+        setAttribute() {},
+        play: async () => {},
+        pause() {},
+        handlers: [],
+        set onpause(f) {
+          this.handlers.push(f);
+        },
+      }),
   };
   globalThis.AudioContext = class {
     state = 'running';
@@ -178,4 +287,35 @@ test('start_ends_the_call_when_setting_up_the_graph_throws', async (t) => {
   assert.deepEqual(requested, [micConstraints('ours')]);
   assert.deepEqual(actions.at(-1), { event: 'call', phase: 'error', reason: 'connection_lost' });
   assert.ok(track.stopped, 'the mic is released');
+  // A paused element offers resume (end() detaches it again).
+  assert.equal(typeof audio.handlers[0], 'function');
+  assert.equal(audio.handlers.at(-1), null);
 });
+
+for (const [name, secure, mediaDevices] of [
+  ['an_insecure_origin', false, { getUserMedia: async () => assert.fail('not asked') }],
+  ['no_media_devices', true, undefined],
+]) {
+  test(`start_with_${name}_says_it_needs_https`, async () => {
+    Object.defineProperty(globalThis, 'navigator', { value: { mediaDevices }, configurable: true });
+    globalThis.isSecureContext = secure;
+    globalThis.document = {
+      getElementById: () => null,
+      createElement: () => ({ setAttribute() {}, play: async () => {}, pause() {} }),
+    };
+    globalThis.AudioContext = class {
+      state = 'running';
+      resume = async () => {};
+      close = async () => {};
+    };
+    const actions = [];
+    const call = new Call({ dispatch: (a) => actions.push(a) });
+    try {
+      await call.start();
+    } finally {
+      delete globalThis.AudioContext;
+      delete globalThis.isSecureContext;
+    }
+    assert.deepEqual(actions.at(-1), { event: 'call', phase: 'error', reason: 'insecure' });
+  });
+}

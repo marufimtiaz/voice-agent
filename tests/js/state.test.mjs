@@ -159,6 +159,9 @@ test('call_error_reasons_use_exact_copy', () => {
     line_busy: 'Someone else is on a call right now. Try again in a minute.',
     connection_lost: 'The call dropped. Start it again to reconnect.',
     unreachable: "Can't reach the receptionist server. Check it's running, then try again.",
+    insecure:
+      'The microphone only works over HTTPS or on localhost. Open the page that way, then start the call again.',
+    mic_busy: 'Your microphone is in use by another app. Close it, then start the call again.',
   };
   for (const [reason, text] of Object.entries(copy)) {
     const s = reduce(initialState(), { event: 'call', phase: 'error', reason });
@@ -184,4 +187,10 @@ test('test_erle_action_sets_readout', () => {
   // A new call starts unmeasured.
   s = reduce(reduce(s, { event: 'erle', db: 20 }), { event: 'call', phase: 'connecting' });
   assert.equal(s.readouts.erle, null);
+});
+
+test('test_note_action_adds_a_note_to_the_log', () => {
+  const s = reduce(initialState(), { event: 'note', text: 'Kept our echo canceller.' });
+  assert.deepEqual(s.log, [{ kind: 'note', text: 'Kept our echo canceller.' }]);
+  assert.equal(s.page, 'idle');
 });

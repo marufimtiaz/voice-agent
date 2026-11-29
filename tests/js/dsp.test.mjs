@@ -180,3 +180,17 @@ test('test_gate_passes_everything_when_agent_silent', () => {
   assert.deepEqual(Array.from(out), Array.from(mic));
   assert.ok(passed.every(Boolean));
 });
+
+test('echo_gate_reset_forgets_coupling_and_reference_history', () => {
+  const gate = new EchoGate({ frameSize: 512, sampleRate: 16000 });
+  const ref = new Float32Array(512).fill(0.1);
+  const quiet = new Float32Array(512).fill(0.0001);
+  for (let i = 0; i < 200; i++) gate.process(quiet, ref);
+  assert.ok(gate.coupling < 0.01);
+  gate.reset();
+  assert.equal(gate.coupling, 1);
+  assert.ok(gate.history.every((v) => v === 0));
+  // With no reference history, a frame with silent reference passes untouched.
+  const out = gate.process(new Float32Array(512).fill(0.2), new Float32Array(512));
+  assert.equal(out[0], new Float32Array([0.2])[0]);
+});
