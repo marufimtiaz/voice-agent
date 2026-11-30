@@ -3,6 +3,7 @@ import json
 import base64
 import time
 from typing import Optional, TYPE_CHECKING
+from urllib.parse import urlsplit
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 from voice_agent.core.logger import get_logger  # <--- Use your logger
@@ -15,6 +16,26 @@ logger = get_logger("ConnectionManager")
 
 if TYPE_CHECKING:
     from voice_agent.core.lifecycle import ServiceManager
+
+
+def origin_allowed(headers) -> bool:
+    """May the page that opened this socket use the line?
+
+    Browsers don't apply CORS to WebSockets, so without this any site the user
+    visits could open ws://127.0.0.1:8000/media-stream and hold the only line.
+    A browser always sends Origin on the handshake: it must be this server's own
+    host (as the Host header names it) or one of settings.ALLOWED_ORIGINS. A
+    client that sends no Origin isn't a web page, and is let through."""
+    origin = headers.get("origin")
+    if origin is None:
+        return True
+    origin = origin.strip().rstrip("/").lower()
+    allowed = {o.strip().rstrip("/").lower() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()}
+    if origin in allowed:
+        return True
+    host = (headers.get("host") or "").strip().lower()
+    return bool(host) and urlsplit(origin).netloc == host  # "null" has no netloc
+
 
 class ConnectionManager:
     # Agent audio is sent at playback speed, at most this far ahead of what the
@@ -32,6 +53,13 @@ class ConnectionManager:
 
     async def handle_connection(self, websocket: WebSocket):
         
+        # --- ONLY OUR OWN PAGE ---
+        # Closing before accept() refuses the handshake (HTTP 403).
+        if not origin_allowed(getattr(websocket, "headers", {})):
+            logger.warning("Connection Rejected: Origin not allowed")
+            await websocket.close(code=1008, reason="Origin not allowed")  # 1008 = Policy Violation
+            return
+
         # --- STRICT CONCURRENCY: BUSY SIGNAL ---
         if self.active_socket is not None:
             logger.warning("Connection Rejected: Line Busy")
@@ -55,19 +83,8 @@ class ConnectionManager:
                 await websocket.close()
                 return
             
-            # 2. Kill zombie task
-            if self.sender_task and not self.sender_task.done():
-                self.sender_task.cancel()
-                try:
-                    await self.sender_task
-                except asyncio.CancelledError: pass
-                logger.warning("Killed zombie sender task.")
-            
-            if self.ui_task and not self.ui_task.done():
-                self.ui_task.cancel()
-                try:
-                    await self.ui_task
-                except asyncio.CancelledError: pass
+            # 2. Kill zombie tasks
+            await self._stop_tasks()
 
             # 3. Purge Stale Audio & Data
             queues.clear_all_queues()
@@ -84,10 +101,23 @@ class ConnectionManager:
 
         # --- INBOUND LOOP ---
         try:
+            last_audio = time.monotonic()
             while True:
-                message = await websocket.receive_text()
-                await self._process_incoming_message(message)
-                
+                # The page streams mic frames non-stop, silence included. A client
+                # that sends none for this long isn't a caller: free the line.
+                wait = last_audio + settings.CALL_IDLE_TIMEOUT_SECONDS - time.monotonic()
+                try:
+                    message = await asyncio.wait_for(websocket.receive_text(), timeout=max(wait, 0))
+                except asyncio.TimeoutError:
+                    logger.warning(f"No audio for {settings.CALL_IDLE_TIMEOUT_SECONDS:g}s; hanging up.")
+                    try:
+                        await websocket.close(code=1000, reason="No audio")
+                    except Exception:
+                        pass
+                    break
+                if await self._process_incoming_message(message) == "media":
+                    last_audio = time.monotonic()
+
         except WebSocketDisconnect:
             logger.debug("Client Disconnected")
         except Exception as e:
@@ -95,13 +125,31 @@ class ConnectionManager:
         finally:
             async with self.lock:
                 if self.active_socket == websocket:
-                    if self.sender_task: self.sender_task.cancel()
                     self.active_socket = None
                     queues.on_interrupt = None
                     queues.speaking_until = 0.0
+                    # The reply being worked on has nobody to hear it: stop it (no
+                    # more lookups or bookings), and keep anything else still in
+                    # flight from this call (a transcript, tool events) from
+                    # reaching the next caller.
+                    queues.generation += 1
+                    queues.call_id += 1
                     queues.clear_all_queues()
+                    await self._stop_tasks()
 
-    async def _process_incoming_message(self, message: str):
+    async def _stop_tasks(self) -> None:
+        """Cancel the tasks sending to a socket, and wait until they have stopped."""
+        for task in (self.sender_task, self.ui_task):
+            if task and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self.sender_task = self.ui_task = None
+
+    async def _process_incoming_message(self, message: str) -> Optional[str]:
+        """Handle one message from the browser; returns its event type."""
         data = json.loads(message)
         event_type = data.get("event")
 
@@ -118,6 +166,8 @@ class ConnectionManager:
             
         elif event_type == "start":
             logger.debug(f"Stream Started: {data.get('streamSid')}")
+
+        return event_type
 
     async def _clear_browser_audio(self, websocket: WebSocket, ms: Optional[int] = None) -> None:
         """Tell the browser to stop agent audio it has already been sent, and that it was cut off."""
@@ -191,21 +241,7 @@ class ConnectionManager:
     async def shutdown(self) -> None:
         """Gracefully stop any active connection and background tasks."""
         async with self.lock:
-            if self.sender_task and not self.sender_task.done():
-                self.sender_task.cancel()
-                try:
-                    await self.sender_task
-                except asyncio.CancelledError:
-                    pass
-                self.sender_task = None
-            
-            if self.ui_task and not self.ui_task.done():
-                self.ui_task.cancel()
-                try:
-                    await self.ui_task
-                except asyncio.CancelledError:
-                    pass
-                self.ui_task = None
+            await self._stop_tasks()
 
             if self.active_socket is not None:
                 try:

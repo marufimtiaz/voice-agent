@@ -11,6 +11,8 @@ class AudioChunk:
     sample_rate: int
     # Agent audio only: the reply generation it belongs to (see QueueManager.generation).
     generation: int = 0
+    # Caller speech only: the call it was heard in (see QueueManager.call_id).
+    call_id: int = 0
 
 @dataclass
 class QueueManager:
@@ -36,8 +38,9 @@ class QueueManager:
     # older generation are stale and get dropped instead of spoken.
     generation: int = 0
 
-    # Bumped when a new call connects. Unlike `generation` (which an interrupt also
-    # bumps), it tells a turn from the previous call apart from an interrupted one.
+    # Bumped when a new call connects (and when one ends). Unlike `generation` (which
+    # an interrupt also bumps), it tells a turn from the previous call apart from an
+    # interrupted one.
     call_id: int = 0
 
     # time.monotonic() at which the audio already sent to the caller finishes playing.

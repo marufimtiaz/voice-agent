@@ -30,6 +30,7 @@ class VADService(BaseService):
         self.speech_windows = 0              # speech windows in the current segment
         self.started_over_agent = False      # segment began while the agent was talking
         self.over_agent_onset: Optional[float] = None  # monotonic time of the first speech heard over the agent
+        self.call_id = queues.call_id        # the call the state above belongs to
         
         if model is None:
             project_root = os.getcwd()
@@ -57,12 +58,34 @@ class VADService(BaseService):
         self.max_silence_windows = int(self.silence_threshold_seconds / window_duration)
         self.barge_in_windows = max(1, round(self.BARGE_IN_SECONDS / window_duration))
 
+    def reset(self) -> None:
+        """Forget everything heard so far, for a new call.
+
+        Without this, the last words of a caller who hung up mid-sentence stay in
+        the buffer, and the next caller's first silence would finish the segment
+        and send them to STT as the new caller's turn."""
+        self.speech_buffer = []
+        self.raw_buffer = np.array([], dtype=np.float32)
+        self.current_silence_windows = 0
+        self.speech_windows = 0
+        self.started_over_agent = False
+        self.over_agent_onset = None
+        # Silero keeps context from earlier windows; it mustn't carry over either.
+        if hasattr(self.model, "reset_states"):
+            self.model.reset_states()
+        self.call_id = queues.call_id
+
     async def process(self):
         self.logger.debug(f"VAD Active. Pause Limit: {self.silence_threshold_seconds}s")
         
         while self.is_running:
             chunk: AudioChunk = await self.input_queue.get()
             start_time = time.perf_counter()
+
+            # A call has ended (or a new one started) since the last audio:
+            # whatever was half-heard belongs to that call, not this one.
+            if queues.call_id != self.call_id:
+                self.reset()
             
             # 1. Add to raw buffer
             self.raw_buffer = np.concatenate((self.raw_buffer, chunk.data))
@@ -125,7 +148,8 @@ class VADService(BaseService):
                             elif duration > 0.2: # Min duration filter
                                 await self.output_queue.put(AudioChunk(
                                     data=final_speech,
-                                    sample_rate=settings.SAMPLE_RATE
+                                    sample_rate=settings.SAMPLE_RATE,
+                                    call_id=self.call_id,
                                 ))
                                 elapsed_ms = (time.perf_counter() - start_time) * 1000
                                 self.logger.debug(f"VAD Segment ({duration:.2f}s, {elapsed_ms:.1f} ms)")

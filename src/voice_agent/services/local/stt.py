@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 import numpy as np
-from typing import Optional, Callable, Awaitable
+from typing import Any, Optional, Callable, Awaitable
 from faster_whisper import WhisperModel
 
 from voice_agent.services.base import BaseService
@@ -14,7 +14,8 @@ class STTService(BaseService):
         self, 
         input_queue: asyncio.Queue, 
         output_queue: asyncio.Queue,
-        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None
+        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None,
+        model: Any = None,
     ):
         super().__init__(name="STT")
         self.input_queue = input_queue
@@ -26,23 +27,25 @@ class STTService(BaseService):
         # "small.en" is the smartest you can run on CPU reasonably.
         self.model_size = settings.WHISPER_MODEL # e.g., "base.en"
         
-        # Define where to save the model locally
-        project_root = os.getcwd()
-        model_dir = os.path.join(project_root, "models", "whisper")
-        os.makedirs(model_dir, exist_ok=True)
-        
-        self.logger.debug(f"Loading Whisper model '{self.model_size}'...")
-        
-        # Load the model
-        # device="auto" checks for CUDA (NVIDIA) -> CPU
-        # compute_type="int8" is best for CPU speed
-        self.model = WhisperModel(
-            self.model_size, 
-            device="auto", 
-            compute_type="int8", 
-            download_root=model_dir
-        )
-        self.logger.debug("Whisper Model Loaded.")
+        if model is None:
+            # Define where to save the model locally
+            project_root = os.getcwd()
+            model_dir = os.path.join(project_root, "models", "whisper")
+            os.makedirs(model_dir, exist_ok=True)
+
+            self.logger.debug(f"Loading Whisper model '{self.model_size}'...")
+
+            # Load the model
+            # device="auto" checks for CUDA (NVIDIA) -> CPU
+            # compute_type="int8" is best for CPU speed
+            model = WhisperModel(
+                self.model_size,
+                device="auto",
+                compute_type="int8",
+                download_root=model_dir
+            )
+            self.logger.debug("Whisper Model Loaded.")
+        self.model = model
 
     async def process(self):
         loop = asyncio.get_running_loop()
@@ -50,6 +53,10 @@ class STTService(BaseService):
         while self.is_running:
             # Get speech audio from VAD
             chunk: AudioChunk = await self.input_queue.get()
+            if chunk.call_id != queues.call_id:
+                self.logger.debug("Skipping speech from a call that has ended.")
+                self.input_queue.task_done()
+                continue
             start_time = time.perf_counter()
             
             # Run transcription in a separate thread to avoid blocking the event loop
@@ -57,7 +64,11 @@ class STTService(BaseService):
             text = await loop.run_in_executor(None, self._transcribe, chunk.data)
             duration_ms = (time.perf_counter() - start_time) * 1000
             
-            if text:
+            if chunk.call_id != queues.call_id:
+                # The caller hung up (and maybe the next one connected) while Whisper
+                # was busy: these are the last caller's words, not this one's.
+                self.logger.debug("Dropping a transcript from a call that has ended.")
+            elif text:
                 self.logger.warning(f"STT Result ({duration_ms:.1f} ms): '{text}'")
                 await self.output_queue.put(text)
                 queues.emit({"event": "timing", "stage": "stt", "ms": round(duration_ms)})

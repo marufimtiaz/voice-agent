@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     DATABASE_URL: str = f"sqlite+aiosqlite:///{DEFAULT_DB_PATH.as_posix()}"
     SEED_DB: bool = True
 
+    # The line (/media-stream)
+    # Pages on other sites may open it too: comma-separated origins, e.g.
+    # "https://kiosk.example.com". The app's own page (same host) always may.
+    ALLOWED_ORIGINS: str = ""
+    # Hang up on a client that has sent no audio for this long. The page streams
+    # mic frames all the time, silence included, so a caller who pauses is safe.
+    CALL_IDLE_TIMEOUT_SECONDS: float = 60.0
+
     model_config = SettingsConfigDict(env_file=".env")
 
 settings = Settings()
