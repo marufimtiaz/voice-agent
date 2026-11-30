@@ -157,6 +157,18 @@ test('call_connecting_clears_but_ended_keeps', () => {
   assert.deepEqual(again.readouts, { stt: null, llm: null, stop: null, erle: null });
 });
 
+test('call_error_clears_the_checked_slot', () => {
+  // The socket is gone, so no turn: done will ever clear the amber outline.
+  const busy = run([{ event: 'call', phase: 'in_call' }, tool({ status: 'confirmed' }), tool()]);
+  assert.notEqual(busy.focus, null);
+  const failed = reduce(busy, { event: 'call', phase: 'error', reason: 'connection_lost' });
+  assert.equal(failed.page, 'error');
+  assert.equal(failed.focus, null);
+  // The conversation and the call's bookings stay on screen, as after a normal end.
+  assert.equal(failed.log, busy.log);
+  assert.equal(failed.bookedNow, busy.bookedNow);
+});
+
 test('call_in_call_sets_page', () => {
   assert.equal(reduce(initialState(), { event: 'call', phase: 'in_call' }).page, 'in_call');
 });

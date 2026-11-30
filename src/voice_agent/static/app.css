@@ -9,7 +9,11 @@
   --dim: #7C9099;
   --rule: #23343B;
   --rule-2: #24363D;
-  --hatch: #14232A;
+  /* Schedule slots: the free outline and taken fill (3.4:1 on --screen, 3.2:1
+     against --caller's booked-now fill) and the not-working hatch (3.7:1), so
+     the states stay apart for low vision too (WCAG 1.4.11 asks for 3:1). */
+  --slot: #55707C;
+  --hatch: #5A7682;
   --caller: #5EE0A0;
   --agent: #56C8F0;
   --tool: #E8C35A;
@@ -513,15 +517,17 @@ button {
   position: relative; /* contains its .vh label inside the grid's scroller */
   height: 19px;
   border-radius: 3px;
-  box-shadow: inset 0 0 0 1px var(--rule-2);
+  box-shadow: inset 0 0 0 1px var(--slot);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.slot.taken { background: var(--rule-2); box-shadow: none; }
+/* Free is an outline, taken a solid fill, not working a thin hatch: shape
+   tells them apart as well as colour. */
+.slot.taken { background: var(--slot); box-shadow: none; }
 .slot.off {
   box-shadow: none;
-  background: repeating-linear-gradient(135deg, var(--hatch) 0 3px, var(--screen) 3px 6px);
+  background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, var(--screen) 2px 6px);
 }
 .slot.checking {
   box-shadow: inset 0 0 0 1.5px var(--tool);
@@ -551,10 +557,11 @@ button {
   border-radius: 2px;
   vertical-align: -1px;
 }
-.key-taken { background: var(--rule-2); }
+.key-free { box-shadow: inset 0 0 0 1px var(--slot); }
+.key-taken { background: var(--slot); }
 .key-checking { box-shadow: inset 0 0 0 1.5px var(--tool); }
 .key-new { background: var(--caller); }
-.key-off { background: repeating-linear-gradient(135deg, var(--rule-2) 0 3px, var(--screen) 3px 6px); }
+.key-off { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, var(--screen) 2px 6px); }
 
 /* ---------- Phone ---------- */
 
