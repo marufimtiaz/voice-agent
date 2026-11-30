@@ -34,11 +34,55 @@ SLOT = timedelta(minutes=SLOT_MINUTES)
 # Same reply whether the time, name or phone was wrong, so callers can't probe bookings.
 _NOT_FOUND_FOR_CALLER = "No appointment was found at that time for that name and phone number."
 
+# Says what to send instead, so the model can retry with a real date.
+_INVALID_DATE = "Invalid date format. Use an ISO date, YYYY-MM-DD."
+
 
 def _normalize_phone(value: Optional[str]) -> Optional[str]:
     """Digits of a phone number, or None if it doesn't look like one."""
     digits = re.sub(r"\D", "", value or "")
     return digits if 7 <= len(digits) <= 15 else None
+
+
+def _phone_parts(digits: str) -> Tuple[str, bool]:
+    """(number without its dialling prefix, written as a national number?).
+
+    "0044 7700 900123" -> ("447700900123", False): "00" is the international
+    prefix, so a country code follows. "07700 900123" -> ("7700900123", True):
+    a single leading 0 is the trunk prefix of a national number.
+    """
+    if digits.startswith("00"):
+        return digits[2:], False
+    if digits.startswith("0"):
+        return digits[1:], True
+    return digits, False
+
+
+def _same_phone(stored: Optional[str], given: str) -> bool:
+    """Do two normalised phone numbers name the same line?
+
+    Callers say one number several ways: with or without the country code
+    ("+1 555 123 4567" / "555-123-4567"), with the trunk 0 ("07700 900123" /
+    "+44 7700 900123") or with "00" for "+". Those match. Otherwise every
+    digit must agree: the shorter number has to be the whole of the longer
+    one after a 1-3 digit country code, and long enough to be a full national
+    number (10 digits, or 9 when it was said with a trunk 0, as in France).
+    So a digit too many, too few or different never matches, and neither do
+    the same digits under two different country codes.
+    """
+    if not stored:
+        return False  # bookings from before phone numbers were required
+    a, b = _phone_parts(stored), _phone_parts(given)
+    if a[0] == b[0]:
+        return True
+    (short, short_national), (long, long_national) = sorted((a, b), key=lambda p: len(p[0]))
+    if long_national:
+        return False  # a number with a trunk 0 has no country code in front
+    return (
+        len(short) >= (9 if short_national else 10)
+        and 1 <= len(long) - len(short) <= 3
+        and long.endswith(short)
+    )
 
 
 def _phone_arg(args: Dict[str, Any]) -> str:
@@ -239,15 +283,20 @@ APPOINTMENT_TOOLS_SCHEMA = [
 class AppointmentToolkit:
     @staticmethod
     def _parse_datetime(value: str) -> Optional[datetime]:
-        """Parse an ISO datetime; times with a zone ("...Z") become local naive time,
-        which is how appointments and schedules are stored."""
+        """Parse an ISO datetime as clinic (server-local) wall time, which is how
+        appointments and schedules are stored.
+
+        A zone suffix ("...Z", "+02:00") is dropped, not converted. The model
+        only ever sees the local time with no zone, and the caller speaks in
+        clinic time, so a suffix is a formatting habit: "10:00Z" means the
+        10:00 the caller asked for and the agent will read back. Converting it
+        would book a different hour from the one confirmed.
+        """
         try:
             parsed = datetime.fromisoformat(value)
         except ValueError:
             return None
-        if parsed.tzinfo is not None:
-            parsed = parsed.astimezone().replace(tzinfo=None)
-        return parsed
+        return parsed.replace(tzinfo=None)
 
     @staticmethod
     def _parse_date(value: str) -> Optional[date]:
@@ -257,9 +306,12 @@ class AppointmentToolkit:
             return None
 
     @staticmethod
-    def _date_for_availability(date_str: Optional[str]) -> date:
-        parsed = AppointmentToolkit._parse_date(date_str) if date_str else None
-        return parsed or datetime.now().date()
+    def _date_for_availability(date_str: Optional[str]) -> Optional[date]:
+        """The asked-for date, today if none was given, or None if it can't be
+        read (answering for today instead would give the wrong day's roster)."""
+        if not date_str:
+            return datetime.now().date()
+        return AppointmentToolkit._parse_date(date_str)
 
     @staticmethod
     def _working_hours(schedule_rows: List[DoctorSchedule], exceptions: List[DoctorException], target_date: date) -> Optional[Tuple[time, time]]:
@@ -371,7 +423,7 @@ class AppointmentToolkit:
             Appointment.status == "scheduled",
         ))
         for appointment in result.scalars().all():
-            if appointment.patient_phone == phone and _same_person(appointment.patient_name, patient_name):
+            if _same_phone(appointment.patient_phone, phone) and _same_person(appointment.patient_name, patient_name):
                 return appointment
         return None
     
@@ -441,8 +493,13 @@ class AppointmentToolkit:
                 
                 try:
                     await session.commit()
-                    # Refresh to get ID if needed, but return simple JSON
-                    return json.dumps({"status": "confirmed", "id": new_appt.id, "doctor": doctor.name})
+                    # The stored time goes back too, so the agent reads back exactly what was booked.
+                    return json.dumps({
+                        "status": "confirmed",
+                        "id": new_appt.id,
+                        "doctor": doctor.name,
+                        "start_time": requested_dt.isoformat(),
+                    })
                 except IntegrityError:
                     await session.rollback()
                     return json.dumps({"status": "failed", "doctor": doctor.name, "reason": "Double Booking Detected! Slot was just taken."})
@@ -479,6 +536,8 @@ class AppointmentToolkit:
     async def get_doctor_schedule(doctor_name: str, date_str: Optional[str]) -> str:
         logger.info(f"Schedule lookup: {doctor_name}")
         target_date = AppointmentToolkit._parse_date(date_str) if date_str else None
+        if date_str and target_date is None:
+            return json.dumps({"status": "error", "message": _INVALID_DATE})
         try:
             async for session in get_session():
                 doctor = await AppointmentToolkit._find_doctor(session, doctor_name)
@@ -530,6 +589,8 @@ class AppointmentToolkit:
     @staticmethod
     async def list_available_doctors(date: Optional[str] = None, specialization: Optional[str] = None) -> str:
         target_date = AppointmentToolkit._date_for_availability(date)
+        if target_date is None:
+            return json.dumps({"status": "error", "message": _INVALID_DATE})
         logger.info(f"Listing available doctors for {target_date.isoformat()} specialization={specialization or 'any'}")
         try:
             async for session in get_session():
@@ -592,7 +653,7 @@ class AppointmentToolkit:
         logger.info(f"Listing appointments: {doctor_name} on {date_str}")
         target_date = AppointmentToolkit._parse_date(date_str)
         if target_date is None:
-            return json.dumps({"status": "error", "message": "Invalid date format."})
+            return json.dumps({"status": "error", "message": _INVALID_DATE})
         try:
             async for session in get_session():
                 doctor = await AppointmentToolkit._find_doctor(session, doctor_name)
@@ -717,7 +778,6 @@ class AppointmentToolkit:
                     select(Appointment, Doctor)
                     .join(Doctor, Appointment.doctor_id == Doctor.id)  # type: ignore[arg-type]
                     .where(
-                        Appointment.patient_phone == phone,
                         Appointment.status == "scheduled",
                         Appointment.start_time >= datetime.now(),
                     )
@@ -726,7 +786,9 @@ class AppointmentToolkit:
                 payload = [
                     {"doctor": doctor.name, "start_time": appointment.start_time.isoformat()}
                     for appointment, doctor in result.all()
-                    if _same_person(appointment.patient_name, patient_name)
+                    # Phone formats vary ("+1 555..." / "555..."), so match in Python.
+                    if _same_phone(appointment.patient_phone, phone)
+                    and _same_person(appointment.patient_name, patient_name)
                 ]
                 return json.dumps({"status": "success", "appointments": payload})
             return json.dumps({"status": "error", "message": "Database session failed."})
@@ -777,6 +839,9 @@ class AppointmentToolkit:
         elif isinstance(args, dict):
             args_dict = args
         else:
+            return json.dumps({"error": "Invalid tool arguments"})
+        # Valid JSON that isn't an object ("null", "[]") has no arguments to read.
+        if not isinstance(args_dict, dict):
             return json.dumps({"error": "Invalid tool arguments"})
 
         if tool_name == "check_availability":

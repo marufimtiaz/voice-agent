@@ -10,6 +10,7 @@ src_path = os.path.join(project_root, "src")
 if src_path not in sys.path:
     sys.path.append(src_path)
 
+from voice_agent.config import settings
 from voice_agent.core.database import init_db, get_session
 from voice_agent.core.seed import seed_doctors
 from voice_agent.services.local.llm import LocalLLMService
@@ -25,12 +26,30 @@ async def monitor_output(queue: asyncio.Queue):
         print(f"\n\033[92mAgent:\033[0m {text}") 
         queue.task_done()
 
+# Cancelling keeps the row with status "cancelled", so show every row's status.
+_STATUS_MARKS = {"scheduled": "✅", "cancelled": "❌", "completed": "✔"}
+
+async def appointment_lines() -> list[str]:
+    """One line per appointment for the `db` command, oldest first."""
+    async for session in get_session():
+        result = await session.execute(select(Appointment).order_by(Appointment.start_time))
+        appointments = result.scalars().all()
+        if not appointments:
+            return ["No appointments yet."]
+        return [
+            f"{_STATUS_MARKS.get(appt.status, '?')} ID {appt.id} | {appt.status} | "
+            f"{appt.start_time} | Patient: {appt.patient_name}"
+            for appt in appointments
+        ]
+    return ["Database session failed."]
+
 async def main():
     print("--- Hospital Agent CLI Test ---")
     print("Initializing Database...")
     await init_db()
-    # Mute the seed print or let it show
-    await seed_doctors()
+    # Same rule as the server: SEED_DB=false leaves the database as it is.
+    if settings.SEED_DB:
+        await seed_doctors()
 
     # Mock Queues
     input_q = asyncio.Queue()
@@ -59,15 +78,8 @@ async def main():
                 
             if text.lower() == "db":
                 print("\n--- DATABASE CHECK ---")
-                async for session in get_session():
-                    result = await session.execute(select(Appointment))
-                    appointments = result.scalars().all()
-                    
-                    if not appointments:
-                        print("No confirmed appointments yet.")
-                    
-                    for appt in appointments:
-                        print(f"✅ ID {appt.id} | {appt.start_time} | Patient: {appt.patient_name}")
+                for line in await appointment_lines():
+                    print(line)
                 print("----------------------")
                 continue
 
