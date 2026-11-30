@@ -197,6 +197,56 @@ test('test_worklet_ours_mode_passes_a_quiet_caller_over_the_echo', () => {
   assert.ok(Math.abs(browser) > 6, `browser: output ${browser.toFixed(1)} dB re the caller`);
 });
 
+// Runs a fresh processor in `mode` over mic/ref, noting per frame whether the
+// gate let it through while the agent was audible.
+function runWatchingTheGate(mode, mic, ref) {
+  const proc = makeProcessor();
+  setMode(proc, mode);
+  const passed = [];
+  const process = proc.gate.process.bind(proc.gate);
+  proc.gate.process = (m, r) => {
+    const out = process(m, r);
+    passed.push(!proc.gate.attenuating && proc.gate.history.some((e) => e > 1e-6));
+    return out;
+  };
+  return { frames: run(proc, mic, ref), passed };
+}
+
+for (const [start, callerDb] of [
+  [0.5, 6],
+  [0.75, 0],
+]) {
+  test(`test_worklet_ours_mode_lets_a_caller_barge_in_${start}s_into_the_first_reply_${callerDb}db`, () => {
+    // The agent's first reply in a call, on speakers. Before the gate has
+    // measured the echo it assumes the worst, but once our canceller has it
+    // under control the caller must get through, not only 2-4 s in.
+    const ref = speechLike(start + 0.6, 0.1, 6);
+    const echo = echoOf(ref);
+    const from = Math.round(start * SAMPLE_RATE);
+    const caller = new Float32Array(ref.length);
+    caller.set(speechLike(0.6, Math.sqrt(meanSquare(echo) * 10 ** (callerDb / 10)), 7), from);
+    const mic = echo.map((v, i) => v + caller[i]);
+
+    const { frames } = runWatchingTheGate('ours', mic, ref);
+    const db = 10 * Math.log10(frameEnergy(frames, start + 0.05) / meanSquare(caller, from + 0.05 * SAMPLE_RATE));
+    assert.ok(db > -10, `the caller came out at ${db.toFixed(1)} dB`);
+  });
+}
+
+test('test_worklet_ours_mode_keeps_echo_alone_out_in_the_first_second', () => {
+  // The other side of it: in the first second our filter is still converging,
+  // and none of the echo may pass as the caller talking over the agent, even
+  // with the speaker as loud at the mic as the agent's own signal.
+  for (const gain of [1, 2]) {
+    const ref = speechLike(1, 0.1, 8);
+    const mic = echoOf(ref).map((v) => v * gain);
+    const { frames, passed } = runWatchingTheGate('ours', mic, ref);
+    assert.equal(passed.filter(Boolean).length, 0, `echo at ${gain}x: frames passed`);
+    const db = 10 * Math.log10(meanSquare(mic, 0.1 * SAMPLE_RATE) / frameEnergy(frames, 0.1));
+    assert.ok(db >= 30, `echo at ${gain}x reduced by ${db.toFixed(1)} dB`);
+  }
+});
+
 test('test_worklet_posts_erle_in_ours_mode_only', () => {
   const ref = speechLike(3, 0.1, 4);
   const mic = echoOf(ref);
@@ -297,3 +347,39 @@ test('test_worklet_resets_the_gate_on_a_real_mode_change_only', () => {
   setMode(proc, 'ours');
   assert.equal(proc.gate.coupling, 1);
 });
+
+// Runs `from` for 4 s of an agent reply (well past the gate's warm-up), switches
+// to `to`, and returns the level (dB) of a caller as loud as the raw echo, who
+// starts `after` s after the switch, in what's posted from 50 ms into their
+// talk. In 'browser' mode the browser's canceller takes the echo 20 dB down; in
+// 'ours' the mic hears all of it.
+function callerLevelAfterSwitch(from, to, after) {
+  const at = 4;
+  const ref = speechLike(at + after + 0.6, 0.1, 9);
+  const raw = echoOf(ref);
+  const start = Math.round((at + after) * SAMPLE_RATE);
+  const caller = new Float32Array(ref.length);
+  caller.set(speechLike(0.6, Math.sqrt(meanSquare(raw)), 10), start);
+  const echoGain = (mode) => (mode === 'browser' ? 0.1 : 1);
+  const mic = raw.map((v, i) => echoGain(i < at * SAMPLE_RATE ? from : to) * v + caller[i]);
+  const proc = makeProcessor();
+  setMode(proc, from);
+  runSpan(proc, mic, ref, 0, at);
+  setMode(proc, to);
+  const frames = runSpan(proc, mic, ref, at, ref.length / SAMPLE_RATE);
+  return 10 * Math.log10(frameEnergy(frames, after + 0.05) / meanSquare(caller, start + 0.05 * SAMPLE_RATE));
+}
+
+for (const [from, to, after] of [
+  ['browser', 'ours', 0.75],
+  ['ours', 'browser', 0.5],
+]) {
+  test(`test_worklet_lets_a_caller_barge_in_${after}s_after_a_switch_from_${from}_to_${to}`, () => {
+    // A switch of canceller resets the gate, so it assumes the worst again. Its
+    // warm-up must start over too: spent at the start of the call, it would leave
+    // the coupling at 1 to come down slowly, and a caller talking over the agent
+    // in the seconds after the switch would be held 30 dB down.
+    const db = callerLevelAfterSwitch(from, to, after);
+    assert.ok(db > -10, `the caller came out at ${db.toFixed(1)} dB`);
+  });
+}

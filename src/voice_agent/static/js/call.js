@@ -31,16 +31,32 @@ const SWITCH_FAILED_NOTE = {
   browser: "Couldn't switch to our echo canceller, so the browser's is still on.",
 };
 
-// Capture constraints for an echo canceller mode: 'ours' (our EchoCanceller in
-// the worklet) needs the browser's off, since two cancellers fight each other.
+// Capture constraints for an echo canceller mode. 'browser' keeps all of the
+// browser's processing on (M1). 'ours' (our EchoCanceller in the worklet)
+// turns the browser's canceller off, since two cancellers fight each other,
+// and its gain control and noise suppression with it. In the browser's own
+// pipeline those run after its canceller; here they would run before ours, on
+// the mic with the full echo in it. Gain control rides the level up and down
+// between turns, and noise suppression applies a gain per frequency that keeps
+// moving: either way the echo path our linear filter is learning keeps
+// changing, which it reads as double talk and stops adapting. Steady
+// background noise costs less: the server's VAD and Whisper cope with it.
 export function micConstraints(mode) {
+  const browser = mode === 'browser';
   return {
     audio: {
-      echoCancellation: mode === 'browser',
-      noiseSuppression: true,
-      autoGainControl: true,
+      echoCancellation: browser,
+      noiseSuppression: browser,
+      autoGainControl: browser,
     },
   };
+}
+
+// Whether a track's echoCancellation is what `mode` asks for. A browser that
+// doesn't report the setting is taken at its word.
+function inMode(track, mode) {
+  const actual = track?.getSettings?.().echoCancellation;
+  return actual === undefined || actual === micConstraints(mode).audio.echoCancellation;
 }
 
 // Int16 PCM (host order, little-endian on every target) -> base64.
@@ -191,8 +207,7 @@ export class Call {
     const track = this.stream.getAudioTracks()[0];
     try {
       await track.applyConstraints(constraints.audio);
-      const actual = track.getSettings?.().echoCancellation;
-      if (actual === undefined || actual === constraints.audio.echoCancellation) {
+      if (inMode(track, mode)) {
         if (!this.ended) this.micSwitched(mode);
         return true;
       }
@@ -219,6 +234,46 @@ export class Call {
       stream.getTracks().forEach((t) => t.stop());
       return false;
     }
+    if (!inMode(stream.getAudioTracks()[0], mode)) {
+      // Chromium gives a second request the device as it is already open,
+      // processing and all, so while our old track is live the new one comes
+      // back in the old mode. It only reopens the device with new processing
+      // once every track on it has stopped.
+      stream.getTracks().forEach((t) => t.stop());
+      if (mode !== this.aecMode) {
+        // Switched back meanwhile: the old mic is in the right mode already.
+        await track.applyConstraints(micConstraints(this.micMode).audio).catch(() => {});
+        return true;
+      }
+      this.watchTrack(null); // stopping our own track isn't the mic going away
+      this.stream.getTracks().forEach((t) => t.stop());
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        // The old mic is released by now, so this ends the call.
+        console.warn('Reopening the mic failed:', err);
+        this.switchFailed(err);
+        return false;
+      }
+      if (this.ended) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+    }
+    this.useStream(stream);
+    if (!inMode(stream.getAudioTracks()[0], mode)) {
+      // Still in the old mode even reopened: carry on in it.
+      console.warn(`The mic stays out of ${mode} mode`);
+      this.switchFailed();
+      return false;
+    }
+    this.micSwitched(mode);
+    return true;
+  }
+
+  // Puts a newly opened mic in place of the current one, on the worklet's
+  // first input.
+  useStream(stream) {
     this.watchTrack(null); // stopping the old track isn't the mic going away
     this.stream.getTracks().forEach((t) => t.stop());
     this.stream = stream;
@@ -226,8 +281,6 @@ export class Call {
     this.mic.disconnect();
     this.mic = this.ctx.createMediaStreamSource(stream);
     this.mic.connect(this.worklet, 0, 0);
-    this.micSwitched(mode);
-    return true;
   }
 
   // The mic is in `mode` now: the worklet follows.
