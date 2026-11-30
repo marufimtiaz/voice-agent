@@ -11,6 +11,31 @@ from voice_agent.services.tools import AppointmentToolkit
 # Said before the first lookup of a turn; it doesn't count as the answer.
 HOLDING_LINE = "Let me check that for you."
 
+# Said when the model returns nothing to say and no lookup ran this turn.
+EMPTY_REPLY_LINE = "Sorry, could you say that again?"
+
+# Said when the model can't be reached (an error, a rate limit, a timeout).
+FAILURE_LINE = "Sorry, I'm having trouble with the system right now. Could you say that again?"
+
+# Given to the model as the result of a tool that raised, so its call still gets a reply.
+TOOL_FAILED_RESULT = json.dumps({"error": "The lookup failed."})
+
+# Tool arguments that identify the caller; the logs get a placeholder instead.
+PRIVATE_ARGS = {"patient_name", "patient_phone"}
+
+
+def args_for_log(args: dict[str, Any] | str | None) -> str:
+    """Tool arguments as they may appear in the logs: the caller's name and phone blanked out."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args) if args.strip() else {}
+        except ValueError:
+            return "<unparseable arguments>"
+    if not isinstance(args, dict):
+        return "<invalid arguments>"
+    return str({k: "<redacted>" if k in PRIVATE_ARGS else v for k, v in args.items()})
+
+
 class BaseLLMService(BaseService):
     def __init__(
         self, 
@@ -49,10 +74,12 @@ class BaseLLMService(BaseService):
         return {"role": "system", "content": content}
 
     def reset_state(self) -> None:
-        """Clear conversation history and update time context."""
-        self._refresh_system_prompt()
-        if len(self.messages) > 1:
-            self.messages = [self.messages[0]]
+        """Clear conversation history and update time context.
+
+        The new call gets a new list rather than the old one emptied: a turn still
+        running from the last call keeps its own list (see _remember) and can never
+        write into this one."""
+        self.messages = [self._build_system_message()]
         self.logger.debug("Memory Reset.")
 
     async def process(self) -> None:
@@ -78,6 +105,10 @@ class BaseLLMService(BaseService):
         self._acked_this_turn = False
         self._turn_generation = queues.generation
         self._turn_call = queues.call_id
+        # The history this turn belongs to, and where this turn's part of it starts
+        # (just after the caller's words).
+        self._turn_history = self.messages
+        self._turn_start = len(self.messages)
         self._turn_started = time.monotonic()
         self._answer_timed = False
         queues.emit({"event": "turn", "phase": "thinking"})
@@ -105,11 +136,12 @@ class BaseLLMService(BaseService):
             "content": "(System: no more lookups are possible. Answer the caller now in plain "
                        "spoken sentences using only the information above.)",
         }
-        self.messages.append(nudge)
+        self._remember(nudge)
         try:
             await self._generate_step(allow_tools=False)
         finally:
-            self.messages = [m for m in self.messages if m is not nudge]
+            # In place, so the list stays the one this turn's call owns.
+            self._turn_history[:] = [m for m in self._turn_history if m is not nudge]
         if self._turn_interrupted():
             return
         last = self.messages[-1]
@@ -149,20 +181,109 @@ class BaseLLMService(BaseService):
         """Clean text and send to output queue if appropriate."""
         clean_text = self._clean_text(text)
         if not self._is_speakable(clean_text):
-            self.logger.warning(f"Not speaking non-speech output: {clean_text[:80]!r}")
+            # Only the length: this is usually a tool call written as text, arguments and all.
+            self.logger.warning(f"Not speaking non-speech output ({len(clean_text)} chars)")
             return
         if self._is_valid_output(clean_text):
-            self.logger.warning(f"Speaking: {clean_text}")
+            # Only the length: replies read back the caller's name and phone number.
+            self.logger.debug(f"Speaking {len(clean_text)} chars")
             await self._send_response(clean_text)
 
+    def _call_ended(self) -> bool:
+        """True once a new call has started since this turn began.
+
+        reset_state gives the new call a new history list a moment before call_id
+        is bumped, so either change means this turn's call is over."""
+        return (queues.call_id != getattr(self, "_turn_call", queues.call_id)
+                or self.messages is not getattr(self, "_turn_history", self.messages))
+
     def _turn_interrupted(self) -> bool:
-        """True once the caller has talked over the reply being generated."""
-        return queues.generation != getattr(self, "_turn_generation", queues.generation)
+        """True once the caller has talked over the reply being generated, or hung up."""
+        return (queues.generation != getattr(self, "_turn_generation", queues.generation)
+                or self._call_ended())
+
+    def _remember(self, message: Dict[str, Any]) -> None:
+        """Add a message to this call's history. A turn from a call that has ended adds
+        nothing: the next caller must not get this caller's details or replies."""
+        if self._call_ended():
+            self.logger.debug(f"Not remembering a {message.get('role')} message from a call that has ended.")
+            return
+        self.messages.append(message)
+
+    async def _finish_step(self, content: str, tool_calls: List[Dict[str, Any]], allow_tools: bool) -> bool:
+        """Store one model step in history and run the tools it asked for.
+
+        The services call this once the step's text has been streamed and spoken.
+        Returns True if the model should be asked again (tools ran), else False."""
+        if tool_calls and not allow_tools:
+            self.logger.warning(f"Ignoring {len(tool_calls)} tool call(s) on the final answer step.")
+            tool_calls = []
+        if self._turn_interrupted():
+            # The caller talked over this text, so it was never (fully) heard; keeping
+            # it would make the model think it had been said. Tool calls stay: they
+            # still run, and their results must follow them in the history.
+            if not tool_calls:
+                return False
+            heard = ""
+        else:
+            heard = content
+        message: Dict[str, Any] = {"role": "assistant", "content": heard}
+
+        if not tool_calls:
+            if content.strip():
+                self._remember(message)
+            else:
+                await self._answer_empty_reply(message)
+            return False
+
+        message["tool_calls"] = tool_calls
+        self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
+        if not content.strip():
+            await self._ack_once()
+        replies = []
+        for tool in tool_calls:
+            name = tool["function"]["name"]
+            args = tool["function"]["arguments"]
+            self.logger.info(f"Tool Call: {name} {args_for_log(args)}")
+            replies.append(self._tool_reply(tool, await self._run_tool(name, args)))
+        # Only now, all together: the history never holds a tool call without its reply.
+        self._remember(message)
+        for reply in replies:
+            self._remember(reply)
+        return True
+
+    def _tool_reply(self, tool: Dict[str, Any], result_json: str) -> Dict[str, Any]:
+        """The history message carrying one tool call's result."""
+        return {"role": "tool", "tool_call_id": tool.get("id", ""), "content": result_json}
+
+    def _tool_result_for_caller(self) -> Optional[str]:
+        """This turn's last tool result as a spoken sentence, if a tool ran this turn."""
+        tool_context = self._get_last_tool_context()
+        if not tool_context:
+            return None
+        return self._fallback_response_from_tool(*tool_context)
+
+    async def _answer_empty_reply(self, message: Dict[str, Any]) -> None:
+        """The model said nothing and asked for nothing (it happens, e.g. when its output
+        budget went on reasoning). Say what this turn's lookup found, or ask again."""
+        text = self._tool_result_for_caller() or EMPTY_REPLY_LINE
+        message["content"] = text
+        self._remember(message)
+        await self._send_response(text)
+
+    async def _apologise(self) -> None:
+        """The model call failed: don't leave the caller in silence. If a tool already ran
+        this turn (a booking may have been made), say what it found instead."""
+        if self._turn_interrupted():
+            return
+        text = self._tool_result_for_caller() or FAILURE_LINE
+        self._remember({"role": "assistant", "content": text})
+        await self._send_response(text)
 
     async def _send_response(self, text: str) -> None:
         """Send response to both TTS and UI queues, unless the caller interrupted it."""
         if self._turn_interrupted():
-            self.logger.debug(f"Not speaking interrupted reply: {text[:80]!r}")
+            self.logger.debug(f"Not speaking interrupted reply ({len(text)} chars)")
             return
         await self.output_queue.put(text)
         if text != HOLDING_LINE and not getattr(self, "_answer_timed", True):
@@ -177,9 +298,16 @@ class BaseLLMService(BaseService):
 
         The event goes out even if the caller has interrupted this turn: a booking
         may already have been made, and the schedule must show it. It does not go
-        out if the call has ended: the next caller must not see this one's details."""
+        out if the call has ended: the next caller must not see this one's details.
+
+        It never raises: a tool that fails gives an error result, so the model's tool
+        call still gets its reply (an unanswered one makes every later request fail)."""
         started = time.monotonic()
-        result_json = await AppointmentToolkit.execute_tool(name, args)
+        try:
+            result_json = await AppointmentToolkit.execute_tool(name, args)
+        except Exception as e:
+            self.logger.error(f"Tool {name} failed: {type(e).__name__}")
+            result_json = TOOL_FAILED_RESULT
         ms = (time.monotonic() - started) * 1000
         self._emit_for_this_call(build_tool_event(name, args, result_json, ms))
         return result_json
@@ -234,8 +362,13 @@ class BaseLLMService(BaseService):
         return token in {",", ":", ";"} and len(buffer) > 20
 
     def _get_last_tool_context(self) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+        """The last tool call of the current turn: (name, JSON result, arguments).
+
+        Only this turn's messages count: an earlier turn's result is no answer to
+        what the caller just said."""
+        this_turn = self.messages[getattr(self, "_turn_start", 0):]
         last_tool_message: Optional[Dict[str, Any]] = None
-        for msg in reversed(self.messages):
+        for msg in reversed(this_turn):
             if msg.get("role") == "tool":
                 last_tool_message = msg
                 break
@@ -246,7 +379,7 @@ class BaseLLMService(BaseService):
         tool_call_id = last_tool_message.get("tool_call_id", "")
         tool_name: Optional[str] = None
         tool_args: Dict[str, Any] = {}
-        for msg in reversed(self.messages):
+        for msg in reversed(this_turn):
             if msg.get("role") == "assistant" and msg.get("tool_calls"):
                 for tc in msg["tool_calls"]:
                     if tool_call_id and tc.get("id") != tool_call_id:
@@ -345,9 +478,18 @@ class BaseLLMService(BaseService):
             data = json.loads(tool_result)
         except json.JSONDecodeError:
             return None
+        if not isinstance(data, dict) or ("error" in data and "status" not in data):
+            # A failed lookup has nothing to report, and the per-tool sentences below
+            # would misread it (e.g. "I don't see any doctors available").
+            return None
 
         status = data.get("status")
         message = data.get("message")
+
+        if status == "error":
+            # The tools' usual failure shape. Say only what went wrong: the per-tool
+            # sentences below would read a failed lookup as an empty one.
+            return message if isinstance(message, str) and message else None
 
         # Extract common arguments
         doctor_name = tool_args.get("doctor_name", "")

@@ -11,6 +11,11 @@ class Settings(BaseSettings):
 
     OPENROUTER_API_KEY: str = "" # Default to empty string
     OPENROUTER_MODEL: str = "openai/gpt-oss-120b"
+    # A caller won't wait out the SDK defaults (10 minutes, 2 retries): give up
+    # quickly and say sorry instead. The read timeout is per streamed chunk.
+    LLM_CONNECT_TIMEOUT_SECONDS: float = 5.0
+    LLM_READ_TIMEOUT_SECONDS: float = 15.0
+    LLM_MAX_RETRIES: int = 1
 
     # Audio Settings
     SAMPLE_RATE: int = 16000  # 16kHz is standard for Whisper/VAD
