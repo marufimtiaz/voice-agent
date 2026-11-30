@@ -347,3 +347,39 @@ test('test_worklet_resets_the_gate_on_a_real_mode_change_only', () => {
   setMode(proc, 'ours');
   assert.equal(proc.gate.coupling, 1);
 });
+
+// Runs `from` for 4 s of an agent reply (well past the gate's warm-up), switches
+// to `to`, and returns the level (dB) of a caller as loud as the raw echo, who
+// starts `after` s after the switch, in what's posted from 50 ms into their
+// talk. In 'browser' mode the browser's canceller takes the echo 20 dB down; in
+// 'ours' the mic hears all of it.
+function callerLevelAfterSwitch(from, to, after) {
+  const at = 4;
+  const ref = speechLike(at + after + 0.6, 0.1, 9);
+  const raw = echoOf(ref);
+  const start = Math.round((at + after) * SAMPLE_RATE);
+  const caller = new Float32Array(ref.length);
+  caller.set(speechLike(0.6, Math.sqrt(meanSquare(raw)), 10), start);
+  const echoGain = (mode) => (mode === 'browser' ? 0.1 : 1);
+  const mic = raw.map((v, i) => echoGain(i < at * SAMPLE_RATE ? from : to) * v + caller[i]);
+  const proc = makeProcessor();
+  setMode(proc, from);
+  runSpan(proc, mic, ref, 0, at);
+  setMode(proc, to);
+  const frames = runSpan(proc, mic, ref, at, ref.length / SAMPLE_RATE);
+  return 10 * Math.log10(frameEnergy(frames, after + 0.05) / meanSquare(caller, start + 0.05 * SAMPLE_RATE));
+}
+
+for (const [from, to, after] of [
+  ['browser', 'ours', 0.75],
+  ['ours', 'browser', 0.5],
+]) {
+  test(`test_worklet_lets_a_caller_barge_in_${after}s_after_a_switch_from_${from}_to_${to}`, () => {
+    // A switch of canceller resets the gate, so it assumes the worst again. Its
+    // warm-up must start over too: spent at the start of the call, it would leave
+    // the coupling at 1 to come down slowly, and a caller talking over the agent
+    // in the seconds after the switch would be held 30 dB down.
+    const db = callerLevelAfterSwitch(from, to, after);
+    assert.ok(db > -10, `the caller came out at ${db.toFixed(1)} dB`);
+  });
+}
