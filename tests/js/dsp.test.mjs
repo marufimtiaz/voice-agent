@@ -174,6 +174,43 @@ test('test_near_end_speech_over_echo_passes', () => {
   assert.ok(share >= 0.8, `only ${(share * 100).toFixed(0)}% of caller frames passed`);
 });
 
+// Share of the frames wholly inside [start, end) samples that passed.
+function passedShare(passed, start, end) {
+  const window = [];
+  for (let f = 0; f < FRAMES; f++) {
+    if (f * FRAME >= start && (f + 1) * FRAME <= end) window.push(passed[f]);
+  }
+  return window.filter(Boolean).length / window.length;
+}
+
+test('test_caller_barging_in_early_in_the_first_reply_passes', () => {
+  // The same caller as above, but half a second into the agent's first reply,
+  // while the gate is still learning the echo path. A coupling that starts at
+  // 1 and creeps down at 5% a frame mutes them by 30 dB for 2-4 s.
+  const ref = agentBursts();
+  const mic = echoOf(ref);
+  const caller = noise(N, ECHO_GAIN * REF_LEVEL * 10 ** (6 / 20), 12);
+  const start = 0.5 * RATE;
+  const end = 1.1 * RATE;
+  for (let i = start; i < end; i++) mic[i] += caller[i];
+
+  const { passed } = runGate(mic, ref);
+  const share = passedShare(passed, start, end);
+  assert.ok(share >= 0.8, `only ${(share * 100).toFixed(0)}% of caller frames passed`);
+});
+
+test('test_echo_alone_never_passes_in_the_first_second', () => {
+  // Learning faster must not let the raw echo through before the gate has
+  // measured it: that is the agent cutting itself off on its first reply.
+  for (const gain of [ECHO_GAIN, 1]) {
+    const ref = agentBursts();
+    const mic = echoOf(ref).map((v) => (v * gain) / ECHO_GAIN);
+    const { passed } = runGate(mic, ref);
+    const share = passedShare(passed, 0, RATE);
+    assert.equal(share, 0, `echo at ${gain}x: ${(share * 100).toFixed(0)}% of frames passed`);
+  }
+});
+
 test('test_gate_passes_everything_when_agent_silent', () => {
   const mic = noise(N, 0.05, 20);
   const ref = new Float32Array(N);

@@ -132,6 +132,21 @@ const SILENT_REF = 1e-6;
 const LEARN_BELOW = 2;
 const TALK_OVER = 2.5;
 const ATTENUATION = 0.0316; // -30 dB
+// Warm-up. c starts at 1, so before anything has been measured no echo quieter
+// than the agent's own signal passes. At 5% a frame, though, it takes 2-4 s of
+// agent audio to come down to a real echo path, let alone what's left of it after
+// a canceller, and meanwhile a caller quieter than the playback can't barge in. So
+// for the first WARMUP_S of agent audio, c is also held to at most WARMUP_MARGIN
+// times the largest mic/ref ratio over the last history window (~320 ms, the
+// longest echo delay the gate allows for). That waits for a full window of agent
+// audio, so the echo of the first sound has arrived before c can drop, and it
+// counts every frame, not just the ones learned from, so a loud echo frame keeps c
+// up instead of being left out and passing. With the margin, a caller needs ~+6 dB
+// over the loudest recent echo. Only for warm-up: later, a quiet stretch can leave
+// every ratio in the window below the learned c, and pulling c down to them lets
+// the odd echo frame through.
+const WARMUP_S = 2;
+const WARMUP_MARGIN = 1.5;
 
 // Echo gate for when the browser's echo cancellation lets the agent's voice back
 // into the mic. While the agent is audible, a mic frame holding nothing beyond the
@@ -144,6 +159,11 @@ export class EchoGate {
     this.history = new Float64Array(Math.max(1, Math.round((0.32 * sampleRate) / frameSize)));
     this.next = 0;
     this.coupling = 1.0;
+    // mic/ref ratios over the same window, and agent frames left of warm-up
+    // (see WARMUP_S).
+    this.ratios = new Float64Array(this.history.length);
+    this.warmupFrames = Math.round((WARMUP_S * sampleRate) / frameSize);
+    this.warmupLeft = this.warmupFrames;
     this.out = new Float32Array(frameSize);
     this._attenuating = false;
   }
@@ -152,20 +172,24 @@ export class EchoGate {
     return this._attenuating;
   }
 
-  // Forgets the learned coupling and the reference history, as if new. For when
-  // what's in front of the gate changes (a switch of echo canceller): a coupling
-  // learned on a small residual would make the full echo look like talk-over,
-  // and the gate only relearns from frames that look like echo alone.
+  // Forgets the learned coupling and the reference history and warms up again,
+  // as if new. For when what's in front of the gate changes (a switch of echo
+  // canceller): a coupling learned on a small residual would make the full echo
+  // look like talk-over, and the gate only relearns from frames that look like
+  // echo alone.
   reset() {
     this.history.fill(0);
     this.next = 0;
     this.coupling = 1.0;
+    this.ratios.fill(0);
+    this.warmupLeft = this.warmupFrames;
     this._attenuating = false;
   }
 
   // Returns the output frame. The returned array is reused by the next call.
   process(mic, ref) {
-    this.history[this.next] = meanSquare(ref);
+    const nowE = meanSquare(ref);
+    this.history[this.next] = nowE;
     this.next = (this.next + 1) % this.history.length;
     let refE = 0;
     for (let i = 0; i < this.history.length; i++) if (this.history[i] > refE) refE = this.history[i];
@@ -179,10 +203,14 @@ export class EchoGate {
       out.set(mic);
       return out;
     }
+    if (this.warmupLeft > 0 && nowE > SILENT_REF) this.warmUp(micE / refE); // as for learning, below
     const expected = this.coupling * refE;
     // Learn the coupling only from frames that look like echo alone, so a caller
-    // speaking over the agent can't ratchet c up and lock themselves out.
-    if (micE < LEARN_BELOW * expected) {
+    // speaking over the agent can't ratchet c up and lock themselves out. And
+    // only while the agent is sounding now: in a pause, refE still holds the
+    // last 320 ms but the mic has gone quiet, and learning those near-zero
+    // ratios drags c down until the echo of the next sentence passes.
+    if (nowE > SILENT_REF && micE < LEARN_BELOW * expected) {
       this.coupling = 0.95 * this.coupling + 0.05 * (micE / refE);
     }
     if (micE > TALK_OVER * expected) {
@@ -193,6 +221,20 @@ export class EchoGate {
     this._attenuating = true;
     for (let i = 0; i < mic.length; i++) out[i] = mic[i] * ATTENUATION;
     return out;
+  }
+
+  // One agent frame of warm-up (see WARMUP_S): once a full window of ratios
+  // is in, c comes down to WARMUP_MARGIN times the largest of them if it's
+  // above that.
+  warmUp(ratio) {
+    const n = this.ratios.length;
+    const seen = this.warmupFrames - this.warmupLeft;
+    this.ratios[seen % n] = ratio;
+    this.warmupLeft--;
+    if (seen + 1 < n) return;
+    let top = 0;
+    for (let i = 0; i < n; i++) if (this.ratios[i] > top) top = this.ratios[i];
+    if (WARMUP_MARGIN * top < this.coupling) this.coupling = WARMUP_MARGIN * top;
   }
 }
 

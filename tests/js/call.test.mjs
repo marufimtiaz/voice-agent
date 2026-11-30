@@ -27,11 +27,16 @@ test('pcm_base64_round_trip', () => {
   assert.deepEqual(Array.from(back), Array.from(pcm, (v) => v / 32768));
 });
 
-test('mic_constraints_turn_the_browser_canceller_off_for_ours', () => {
+test('mic_constraints_turn_the_browser_processing_off_for_ours', () => {
+  // Our linear canceller has to see the echo path as it is: the browser's gain
+  // control and noise suppression in front of it would keep changing it.
   assert.deepEqual(micConstraints('ours'), {
-    audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
-  assert.equal(micConstraints('browser').audio.echoCancellation, true);
+  // The browser's canceller comes with the rest of its processing (M1).
+  assert.deepEqual(micConstraints('browser'), {
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
 });
 
 // ---------- setAecMode, against stand-ins for the browser's audio objects ----------
@@ -404,4 +409,122 @@ test('switching_back_while_the_mic_is_being_reopened_ends_on_a_mic_in_the_last_m
   assert.equal(lastMode(posted), 'ours');
   assert.equal(opened.filter((t) => !t.stopped).length, 1, 'only one mic left open');
   assert.ok(!first.stopped || live !== first);
+});
+
+// ---------- a reopened mic that comes back in the old mode ----------
+
+// Chromium hands a second getUserMedia the device as it is already open, with
+// its processing: while any track on it is live, a new track keeps the old
+// echoCancellation. Only once every track is stopped does a request reopen it
+// with the new setting (unless `stuck`, a device that never changes).
+function chromiumMic(first, { stuck = false, failReopen = null } = {}) {
+  const live = new Set([first]);
+  const opened = [];
+  const requests = [];
+  const getUserMedia = async (c) => {
+    const held = [...live].some((t) => !t.stopped);
+    requests.push({ held });
+    if (!held && failReopen) throw failReopen;
+    const ec = held || stuck ? first.getSettings().echoCancellation : c.audio.echoCancellation;
+    const track = strictStop(fakeTrack({ echoCancellation: ec }));
+    live.add(track);
+    opened.push(track);
+    return streamOf(track);
+  };
+  return { getUserMedia, opened, requests };
+}
+
+// A real track's 'ended' doesn't fire on stop(), but a page that leaves the
+// watch on would end the call if the browser ever did: be strict.
+function strictStop(track) {
+  const stop = track.stop;
+  track.stop = function () {
+    stop.call(this);
+    this.onended?.();
+  };
+  return track;
+}
+
+test('a_reopened_mic_still_in_the_old_mode_is_reopened_once_the_old_one_is_released', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const old = strictStop(fakeTrack({ echoCancellation: false })); // applyConstraints changes nothing
+  const mic = chromiumMic(old);
+  const { call, posted, sources, actions } = fakeCall({ track: old, getUserMedia: mic.getUserMedia });
+
+  await call.setAecMode('browser');
+  assert.equal(call.ended, false, 'releasing our own mic is not the mic going away');
+  assert.ok(!actions.some((a) => a.event === 'call'));
+  assert.deepEqual(mic.requests, [{ held: true }, { held: false }], 'asked again with the device released');
+  const live = call.stream.getAudioTracks()[0];
+  assert.equal(live, mic.opened[1]);
+  assert.equal(live.getSettings().echoCancellation, true);
+  assert.ok(old.stopped && mic.opened[0].stopped, 'nothing else left open');
+  assert.equal(typeof live.onended, 'function', 'the new mic is watched');
+  assert.equal(sources.at(-1).stream, call.stream);
+  assert.deepEqual(sources.at(-1).connected, [[call.worklet, 0, 0]]);
+  assert.equal(call.micMode, 'browser');
+  assert.deepEqual(posted, [{ type: 'mode', aec: 'browser' }]);
+});
+
+test('a_mic_that_will_not_change_mode_is_a_failed_switch', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const old = strictStop(fakeTrack({ echoCancellation: false }));
+  const mic = chromiumMic(old, { stuck: true });
+  const { call, posted, sources, actions, modes } = fakeCall({ track: old, getUserMedia: mic.getUserMedia });
+
+  await call.setAecMode('browser');
+  assert.equal(call.ended, false, 'the call keeps going');
+  // The worklet never thinks the browser's canceller is on: ours keeps running.
+  assert.ok(!posted.some((m) => m.type === 'mode' && m.aec === 'browser'));
+  assert.equal(call.micMode, 'ours');
+  assert.equal(call.aecMode, 'ours');
+  assert.deepEqual(modes, ['ours'], 'the page toggle goes back');
+  assert.ok(actions.some((a) => a.event === 'note' && /canceller/i.test(a.text)), 'a note in the log');
+  // The call carries on with the reopened mic, the only one left open.
+  const live = call.stream.getAudioTracks()[0];
+  assert.equal(live.readyState, 'live');
+  assert.deepEqual([old, ...mic.opened].filter((t) => !t.stopped), [live]);
+  assert.equal(typeof live.onended, 'function');
+  assert.equal(sources.at(-1).stream, call.stream);
+  assert.deepEqual(sources.at(-1).connected, [[call.worklet, 0, 0]]);
+});
+
+test('a_failed_reopen_after_releasing_the_mic_ends_the_call', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const old = strictStop(fakeTrack({ echoCancellation: false }));
+  const mic = chromiumMic(old, { failReopen: named('NotReadableError') });
+  const { call, actions } = fakeCall({ track: old, getUserMedia: mic.getUserMedia });
+
+  await call.setAecMode('browser');
+  assert.equal(call.ended, true, 'no mic left');
+  assert.deepEqual(actions.at(-1), { event: 'call', phase: 'error', reason: 'mic_busy' });
+  assert.ok(mic.opened.every((t) => t.stopped));
+});
+
+test('switching_back_while_a_reopened_mic_comes_back_in_the_old_mode_keeps_the_old_mic', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const old = strictStop(fakeTrack({ echoCancellation: false }));
+  const mic = chromiumMic(old);
+  let release;
+  const { call, posted } = fakeCall({
+    track: old,
+    getUserMedia: async (c) => {
+      await new Promise((r) => (release = r));
+      return mic.getUserMedia(c);
+    },
+  });
+
+  const toBrowser = call.setAecMode('browser');
+  await new Promise((r) => setTimeout(r, 0)); // now waiting on the new mic
+  const toOurs = call.setAecMode('ours');
+  release();
+  await Promise.all([toBrowser, toOurs]);
+
+  // The old mic is already in the mode asked for: no reason to release it.
+  assert.equal(call.ended, false);
+  assert.equal(call.stream.getAudioTracks()[0], old);
+  assert.ok(!old.stopped);
+  assert.ok(mic.opened.every((t) => t.stopped));
+  assert.equal(call.micMode, 'ours');
+  assert.notEqual(lastMode(posted), 'browser');
 });
