@@ -14,6 +14,13 @@ function toHHMM(min) {
   return `${h}:${m}`;
 }
 
+// The start of the 15-minute slot a time falls in: '10:10' -> '10:00'. The
+// model can ask about a time off the quarter hour (the tool then says
+// invalid_time), and the grid still shows which slot that was.
+function slotStart(hhmm) {
+  return toHHMM(Math.floor(toMinutes(hhmm) / STEP) * STEP);
+}
+
 function inHours(doctor, time) {
   if (!doctor.hours) return false;
   const t = toMinutes(time);
@@ -44,19 +51,20 @@ export function slotState(day, doctorName, time, { focus = null, bookedNow = [] 
     focus &&
     focus.date === day.date &&
     focus.doctor === doctorName &&
-    focus.time === time
+    focus.time &&
+    slotStart(focus.time) === time
   ) {
     return 'checking';
   }
   return doctor.booked.includes(time) ? 'taken' : 'free';
 }
 
-// True when the focus is a slot drawn as a cell of its own: a time the focused
-// doctor works that day. Otherwise (no time, or the doctor is off then) the
-// grid outlines the doctor's column header instead.
+// True when the focus falls in a slot drawn as a cell of its own: a slot the
+// focused doctor works that day. Otherwise (no time, or the doctor is off then)
+// the grid outlines the doctor's column header instead.
 export function focusInGrid(day, focus) {
   if (!focus?.time || focus.date !== day.date) return false;
-  return slotState(day, focus.doctor, focus.time) !== 'off';
+  return slotState(day, focus.doctor, slotStart(focus.time)) !== 'off';
 }
 
 export function addDays(iso, n) {

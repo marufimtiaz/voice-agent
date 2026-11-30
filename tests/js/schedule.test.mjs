@@ -74,6 +74,19 @@ test('focus_on_a_slot_the_doctor_does_not_work_is_not_in_the_grid', () => {
   assert.equal(focusInGrid(off, { date: '2026-12-01', doctor: 'Dr C', time: '09:00' }), false);
 });
 
+test('focus_between_quarter_hours_outlines_the_slot_that_contains_it', () => {
+  // The model can ask about 09:40; the tool rejects it, but the grid still shows
+  // which slot was asked about: the one that starts at 09:30.
+  const focus = { date: '2026-12-01', doctor: 'Dr B', time: '09:40' };
+  assert.equal(focusInGrid(DAY, focus), true);
+  assert.equal(slotState(DAY, 'Dr B', '09:30', { focus }), 'checking');
+  assert.equal(slotState(DAY, 'Dr B', '09:45', { focus }), 'free');
+  // 10:05 sits in Dr A's 10:00 slot, which Dr A doesn't work: the header gets it.
+  assert.equal(focusInGrid(DAY, { date: '2026-12-01', doctor: 'Dr A', time: '10:05' }), false);
+  // A taken slot still reads as checked while it's in focus.
+  assert.equal(slotState(DAY, 'Dr A', '09:15', { focus: { ...focus, doctor: 'Dr A', time: '09:29' } }), 'checking');
+});
+
 test('test_first_working_day_skips_sunday', async () => {
   const calls = [];
   const fetchDay = async (iso) => {

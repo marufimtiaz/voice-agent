@@ -12,6 +12,40 @@ import {
 } from '../../src/voice_agent/static/js/render.js';
 import { initialState } from '../../src/voice_agent/static/js/state.js';
 
+import { readFileSync } from 'node:fs';
+
+const CSS = readFileSync(new URL('../../src/voice_agent/static/app.css', import.meta.url), 'utf8');
+
+// The declarations of the first rule whose selector is exactly `selector`.
+function rule(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = CSS.match(new RegExp(`(?:^|\\n|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`));
+  assert.ok(m, `no rule for ${selector}`);
+  return m[1];
+}
+
+// The colour a declaration paints with, with var(--x) resolved from :root.
+function colourOf(selector, property) {
+  const decl = rule(selector).match(new RegExp(`(?:^|;)\\s*${property}\\s*:([^;]*)`));
+  assert.ok(decl, `${selector} has no ${property}`);
+  const ref = decl[1].match(/var\((--[\w-]+)\)|#[0-9a-fA-F]{6}/);
+  if (!ref[1]) return ref[0];
+  return rule(':root').match(new RegExp(`${ref[1]}\\s*:\\s*(#[0-9a-fA-F]{6})`))[1];
+}
+
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 test('readouts_show_ms_under_a_second_and_seconds_above', () => {
   assert.equal(formatMs(null), '—');
   assert.equal(formatMs(212.4), '212 ms');
@@ -61,4 +95,23 @@ test('tool_meta_names_the_slot_from_focus_never_patient_args', () => {
   assert.equal(toolMeta({ ...ev, focus: { date: '2026-11-30', doctor: null, time: null } }), 'Mon 30 Nov');
   assert.equal(toolMeta({ ...ev, focus: { date: '2026-11-30', doctor: 'Dr. Smith', time: null } }), 'Dr. Smith · Mon 30 Nov');
   assert.equal(toolMeta({ ...ev, focus: null }), '');
+});
+
+test('schedule_slot_states_meet_non_text_contrast', () => {
+  // WCAG 1.4.11: the marks that tell free, taken and not-working slots apart
+  // need 3:1 against the screen they sit on, and taken against booked-now.
+  const screen = colourOf(':root', '--screen');
+  const free = colourOf('.slot', 'box-shadow');
+  const taken = colourOf('.slot.taken', 'background');
+  const hatch = colourOf('.slot.off', 'background');
+  const booked = colourOf('.slot.new', 'background');
+  for (const [name, colour] of [['free outline', free], ['taken fill', taken], ['off hatch', hatch]]) {
+    assert.ok(contrast(colour, screen) >= 3, `${name} ${colour} is ${contrast(colour, screen).toFixed(2)}:1`);
+  }
+  assert.ok(contrast(taken, booked) >= 3, `taken vs booked now is ${contrast(taken, booked).toFixed(2)}:1`);
+
+  // The legend draws each state the way the grid does.
+  assert.equal(colourOf('.key-free', 'box-shadow'), free);
+  assert.equal(colourOf('.key-taken', 'background'), taken);
+  assert.equal(colourOf('.key-off', 'background'), hatch);
 });

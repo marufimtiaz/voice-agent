@@ -101,6 +101,8 @@ function reduceCall(state, ev) {
         error: ERROR_COPY[ev.reason] ?? ERROR_COPY.connection_lost,
         turnActive: false,
         playing: false,
+        // The socket is gone, so no turn: done will come to clear the outline.
+        focus: null,
       };
     default:
       return state;
