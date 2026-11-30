@@ -85,7 +85,12 @@ Open <http://127.0.0.1:8000>, allow microphone access, and press **Start call**.
 
 The call page is a single screen for the St. Brigid's front desk:
 
-- **Call monitor.** Two live waveforms, one for the caller (green) and one for the agent (blue), drawn from the real microphone and playback audio. Beside them are readouts of measured timings: time to transcribe, time to answer, and time to stop when the caller cuts the agent off.
+- **Call monitor.** Two live waveforms, one for the caller (green) and one for the agent (blue), drawn from the real microphone and playback audio. Beside them are readouts of measured timings: time to transcribe, time to answer, and time to stop when the caller cuts the agent off. A fourth readout, **echo removed**, belongs to the echo canceller switch below.
+- **Echo canceller switch.** On laptop or phone speakers the microphone also picks up the agent's own voice, which the server would otherwise hear as the caller talking over it. The switch picks what removes that echo, and can be flipped before or during a call:
+  - **Our echo canceller** (the default) is the project's own adaptive filter and residual-echo suppressor (`static/js/dsp.js`), run in the capture worklet against the audio the page is playing. The browser's built-in echo cancellation is turned off in this mode so the two don't fight. The **echo removed** readout shows how many dB of echo the filter takes out of the microphone signal while the agent talks (its echo return loss enhancement, measured before the suppressor). It climbs over the first few seconds of agent speech as the filter learns the room, and shows a dash when there is nothing to measure: before the agent speaks, about a second after it stops, and while the caller talks over it.
+  - **Browser's echo canceller** uses the browser's built-in one instead. The browser doesn't say how much echo it removes, so the readout shows a dash.
+
+  Try the browser's if the agent keeps cutting itself off while you are quiet, or the readout stays at a few dB. Go back to ours if the browser's muffles or cuts off your voice when you talk over the agent. With headphones there is little echo and either works.
 - **Conversation.** The transcript as it happens, with tool calls such as availability checks shown inline.
 - **Appointment book.** The day's schedule in 15-minute slots for each doctor. Slots the agent is checking are highlighted, and a slot booked during the call shows as "booked now". The page only ever receives the caller's own appointment details; other patients' details are never sent to the browser.
 

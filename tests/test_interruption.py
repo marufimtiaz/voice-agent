@@ -293,9 +293,20 @@ async def test_interrupt_reports_time_from_speech_over_agent(vad):
 
     queues.on_interrupt = capture
     agent_speaks_for(10)
-    await hear(vad, 0.6)
 
-    assert len(sent) == 1 and isinstance(sent[0], int) and sent[0] >= 0
+    # Feed the speech the way a call does, one 32 ms frame at a time, so the
+    # wall clock the VAD measures with moves as the caller talks. Fed as one
+    # chunk it barely moves at all and any value, even 0, would look right.
+    frame = vad.window_size
+    for _ in range(int(0.6 * RATE) // frame):
+        await vad.input_queue.put(AudioChunk(data=np.full(frame, 0.5, dtype=np.float32), sample_rate=RATE))
+        await asyncio.sleep(frame / RATE)
+    await vad.input_queue.join()
+
+    # It fires once the caller has talked over the agent for BARGE_IN_SECONDS,
+    # timed from the first frame heard over it (here 7 frames after it, 224 ms).
+    assert len(sent) == 1 and isinstance(sent[0], int)
+    assert 0.8 * VADService.BARGE_IN_SECONDS * 1000 <= sent[0] <= 400
 
 
 async def test_turn_from_an_ended_call_sends_nothing_to_the_next_caller(monkeypatch):

@@ -18,6 +18,7 @@ import numpy as np
 import websockets
 from kokoro_onnx import Kokoro
 
+from voice_agent.config import settings
 from voice_agent.utils.audio import resample_audio
 
 RATE = 16000
@@ -32,7 +33,8 @@ def say(kokoro: Kokoro, text: str) -> np.ndarray:
 
 
 async def run(port: int, interrupt_after: float, timeout: float) -> int:
-    kokoro = Kokoro("models/kokoro/kokoro-v1.0.onnx", "models/kokoro/voices-v1.0.bin")
+    # The same model files the server's TTS loads (KOKORO_MODEL_PATH / KOKORO_VOICES_PATH).
+    kokoro = Kokoro(settings.KOKORO_MODEL_PATH, settings.KOKORO_VOICES_PATH)
     line_1, line_2 = say(kokoro, LINE_1), say(kokoro, LINE_2)
 
     start = time.monotonic()
