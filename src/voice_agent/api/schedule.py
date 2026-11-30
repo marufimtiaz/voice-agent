@@ -10,6 +10,11 @@ from voice_agent.services.tools import SLOT, SLOT_MINUTES, AppointmentToolkit
 
 router = APIRouter()
 
+# day_schedule looks one slot back into the previous day and up to the next
+# midnight, which datetime can't do for its very first and last days.
+FIRST_DAY = date.min + timedelta(days=1)
+LAST_DAY = date.max - timedelta(days=1)
+
 
 def _hhmm(t: time) -> str:
     return t.strftime("%H:%M")
@@ -74,4 +79,6 @@ async def get_schedule(date: Optional[str] = None) -> dict:
         day = datetime.strptime(date, "%Y-%m-%d").date() if date else datetime.now().date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Use a date like 2026-11-30.")
+    if not FIRST_DAY <= day <= LAST_DAY:
+        raise HTTPException(status_code=400, detail="That date is out of range.")
     return await day_schedule(day)

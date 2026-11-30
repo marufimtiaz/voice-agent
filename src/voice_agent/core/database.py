@@ -38,7 +38,12 @@ def _upgrade_legacy_appointment_table(conn: Connection) -> None:
     counted cancelled appointments, so a cancelled slot could never be rebooked,
     and it had no patient_phone column. SQLite can't drop a constraint in place,
     so the table is recreated and its rows copied over (phone stays NULL).
-    Runs inside init_db's transaction; does nothing on an up-to-date database.
+    Does nothing on an up-to-date database.
+
+    The rebuild runs in one explicit transaction. Python's sqlite3 only opens a
+    transaction before INSERT/UPDATE/DELETE, so without the BEGIN the RENAME
+    and CREATE TABLE would each commit on their own, and a failure part way
+    through would leave every booking stranded in appointment_legacy.
     """
     if conn.dialect.name != "sqlite":
         return
@@ -48,6 +53,7 @@ def _upgrade_legacy_appointment_table(conn: Connection) -> None:
     if "patient_phone" in {c["name"] for c in inspector.get_columns("appointment")}:
         return
 
+    conn.exec_driver_sql("BEGIN")
     conn.exec_driver_sql("ALTER TABLE appointment RENAME TO appointment_legacy")
     # Indexes follow the renamed table; drop them so the new table can reuse the names.
     legacy_indexes = conn.exec_driver_sql(

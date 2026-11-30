@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+
 from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -26,14 +29,30 @@ app = FastAPI(lifespan=lifespan)
 
 app.include_router(schedule_router)
 
-# Mount Static Files (Frontend)
-app.mount("/static", StaticFiles(directory="src/voice_agent/static"), name="static")
+# Mount Static Files (Frontend). Resolved from this file, not the working
+# directory, so the server can be started from anywhere.
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/")
 async def get_phone_ui():
-    return FileResponse("src/voice_agent/static/index.html")
+    return FileResponse(STATIC_DIR / "index.html")
 
 # WebSocket Route
 @app.websocket("/media-stream")
 async def handle_media_stream(websocket: WebSocket):
     await connection_manager.handle_connection(websocket)
+
+
+def run() -> None:
+    """Entry point for the `voice-agent` command: serve the app with uvicorn.
+
+    HOST and PORT come from the environment and default to 127.0.0.1:8000.
+    """
+    import uvicorn
+
+    uvicorn.run(
+        "voice_agent.main:app",
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "8000")),
+    )
