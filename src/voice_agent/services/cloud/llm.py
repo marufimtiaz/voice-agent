@@ -1,6 +1,7 @@
 import asyncio
 import time
 from typing import List, Dict, Any, cast, Optional, Callable, Awaitable
+import httpx
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
@@ -32,6 +33,10 @@ class CloudLLMService(BaseLLMService):
         self.client = AsyncOpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=settings.OPENROUTER_API_KEY,
+            # A stalled request would hold up every later turn; fail fast and apologise.
+            timeout=httpx.Timeout(settings.LLM_READ_TIMEOUT_SECONDS,
+                                  connect=settings.LLM_CONNECT_TIMEOUT_SECONDS),
+            max_retries=settings.LLM_MAX_RETRIES,
             # default_headers=headers
         )
         
@@ -75,9 +80,9 @@ class CloudLLMService(BaseLLMService):
 
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].finish_reason == "error":
-                    self.logger.error("OpenRouter Stream Error.")
-                    break
-                
+                    # Whatever came before is half a reply; apologise instead (below).
+                    raise RuntimeError("OpenRouter stream ended with an error")
+
                 if not chunk.choices:
                     continue
 
@@ -113,49 +118,14 @@ class CloudLLMService(BaseLLMService):
             if buffer.strip():
                 await self._flush_buffer(buffer)
 
-            # Update Memory
-            final_message: Dict[str, Any] = {"role": "assistant", "content": full_content}
-            tool_calls = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
-            if tool_calls and not allow_tools:
-                self.logger.warning(f"Ignoring {len(tool_calls)} tool call(s) on the final answer step.")
-                tool_calls = []
-            if tool_calls:
-                final_message["tool_calls"] = tool_calls
-            self.messages.append(final_message)
             duration_ms = (time.perf_counter() - start_time) * 1000
             self.logger.info(f"LLM Output ({duration_ms:.1f} ms, {len(full_content)} chars)")
 
-            # Execute tools if requested
-            if tool_calls:
-                self.logger.info(f"LLM Tool Calls: {len(tool_calls)}")
-                if not full_content.strip():
-                    await self._ack_once()
-
-                for tool in tool_calls:
-                    func_name = tool["function"]["name"]
-                    args = tool["function"]["arguments"]
-
-                    self.logger.info(f"Tool Call: {func_name}")
-                    result_json = await self._run_tool(func_name, args)
-
-                    self.messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool.get("id", ""),
-                        "content": result_json
-                    })
-
-                return True
-
-            if not full_content.strip():
-                tool_context = self._get_last_tool_context()
-                if tool_context:
-                    tool_name, tool_result, tool_args = tool_context
-                    fallback_text = self._fallback_response_from_tool(tool_name, tool_result, tool_args)
-                    if fallback_text:
-                        self.messages[-1]["content"] = fallback_text
-                        await self._send_response(fallback_text)
-            return False
+            # Update memory and run any tools requested
+            tool_calls = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
+            return await self._finish_step(full_content, tool_calls, allow_tools)
 
         except Exception as e:
-            self.logger.error(f"LLM Error: {e}")
+            self.logger.error(f"LLM Error: {type(e).__name__}: {e}")
+            await self._apologise()
             return False
