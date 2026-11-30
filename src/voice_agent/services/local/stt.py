@@ -69,7 +69,10 @@ class STTService(BaseService):
                 # was busy: these are the last caller's words, not this one's.
                 self.logger.debug("Dropping a transcript from a call that has ended.")
             elif text:
-                self.logger.warning(f"STT Result ({duration_ms:.1f} ms): '{text}'")
+                # The words themselves can hold the caller's name and phone number,
+                # so they only go to the debug log.
+                self.logger.info(f"STT Result ({duration_ms:.1f} ms, {len(text)} chars)")
+                self.logger.debug(f"STT text: {text!r}")
                 await self.output_queue.put(text)
                 queues.emit({"event": "timing", "stage": "stt", "ms": round(duration_ms)})
                 if self.ui_callback:

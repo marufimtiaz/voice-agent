@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.scripts]
-voice-agent = "voice_agent.main:app"
+voice-agent = "voice_agent.main:run"
 
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]

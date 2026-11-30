@@ -223,3 +223,14 @@ async def test_cancel_and_reschedule_results_name_the_doctor(db):
 
 async def test_failed_booking_names_the_doctor(db):
     assert (await book(at(MON, 10, 10), doctor="smith"))["doctor"] == "Dr. Smith"
+
+
+async def test_booking_keeps_the_callers_name_and_phone_out_of_the_logs(db, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+
+    result = await book(at(MON, 10), name="Zelda Quist")
+
+    assert result["status"] == "confirmed"
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "Zelda Quist" not in logged and PHONE not in logged

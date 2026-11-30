@@ -456,7 +456,7 @@ class AppointmentToolkit:
     @staticmethod
     async def book_appointment(doctor_name: str, date_time: str, patient_name: str, patient_phone: str) -> str:
         """Atomic booking with commit."""
-        logger.info(f"Booking: {patient_name} with {doctor_name}")
+        logger.info(f"Booking with {doctor_name}")
         try:
             requested_dt = AppointmentToolkit._parse_datetime(date_time)
             if requested_dt is None:
