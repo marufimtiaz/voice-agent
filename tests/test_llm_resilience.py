@@ -323,6 +323,19 @@ async def test_empty_reply_reports_this_turns_tool_result(make_llm, tools):
     assert llm.messages[-1] == {"role": "assistant", "content": "Your appointment is confirmed."}
 
 
+@pytest.mark.parametrize("next_step", [rate_limited(), [text("")]], ids=["failure", "empty reply"])
+async def test_failed_lookup_is_not_reported_as_an_empty_one(make_llm, tools, next_step):
+    tools.results["list_doctors"] = json.dumps({"status": "error", "message": "Database session failed."})
+    llm = make_llm([tool_call("list_doctors", {})], next_step)
+
+    await turn(llm, "Who works there?")
+
+    said = spoken(llm)
+    assert "I don't see any doctors available right now." not in said
+    assert said == [HOLDING_LINE, "Database session failed."]
+    assert llm.messages[-1] == {"role": "assistant", "content": "Database session failed."}
+
+
 # --- Logs ------------------------------------------------------------------------------
 
 async def test_caller_names_and_phones_stay_out_of_the_llm_logs(make_llm, tools, caplog):

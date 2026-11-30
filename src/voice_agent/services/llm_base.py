@@ -486,6 +486,11 @@ class BaseLLMService(BaseService):
         status = data.get("status")
         message = data.get("message")
 
+        if status == "error":
+            # The tools' usual failure shape. Say only what went wrong: the per-tool
+            # sentences below would read a failed lookup as an empty one.
+            return message if isinstance(message, str) and message else None
+
         # Extract common arguments
         doctor_name = tool_args.get("doctor_name", "")
 
