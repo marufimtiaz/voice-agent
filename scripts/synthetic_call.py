@@ -6,11 +6,16 @@ answer, prints a timeline of everything the server sent, and exits non-zero
 unless the events the browser relies on all arrived.
 
     uv run python scripts/synthetic_call.py --port 8799 [--interrupt-after 1.5]
+
+With --compare-latency it also runs the same lines against a second server
+(--port-off) started with LIVE_TRANSCRIPT=false, and fails if live transcripts
+make the final transcript more than 50 ms later (median) than without them.
 """
 import argparse
 import asyncio
 import base64
 import json
+import statistics
 import sys
 import time
 
@@ -25,6 +30,18 @@ RATE = 16000
 FRAME = 512
 LINE_1 = "Hi. Can you tell me which doctors work at the hospital and what each of them specializes in?"
 LINE_2 = "Sorry, wait. Is Doctor Smith working next Monday?"
+# Lines for the latency comparison (the first is a throwaway warm-up).
+WARM_UP_LINE = "Hello there, I would like some information please."
+LATENCY_LINES = [
+    "Which doctors are working this Monday afternoon?",
+    "Is there a free slot with Doctor Smith tomorrow morning?",
+    "Can you tell me what the cardiology doctor specializes in?",
+    "I would like to know when the pediatrician is available this week.",
+    "What time does the hospital open on Saturday?",
+]
+MAX_SLOWER_MS = 50
+PARTIAL_MIN_LINE_SECONDS = 3.0
+QUIET_SECONDS = 1.5
 
 
 def say(kokoro: Kokoro, text: str) -> np.ndarray:
@@ -32,10 +49,121 @@ def say(kokoro: Kokoro, text: str) -> np.ndarray:
     return resample_audio(audio, rate, RATE).astype(np.float32)
 
 
-async def run(port: int, interrupt_after: float, timeout: float) -> int:
+async def measure_latency(port: int, lines: list[np.ndarray]) -> list[tuple[float, float]]:
+    """Speak each line to the server in real time, one at a time, and return for each
+    (the server's own stt timing in ms, ms from the end of the line to the stt event)."""
+    state = {"last_message": time.monotonic(), "stt_at": None, "stt_ms": None}
+    results: list[tuple[float, float]] = []
+
+    async with websockets.connect(f"ws://localhost:{port}/media-stream") as ws:
+        await ws.send(json.dumps({"event": "start", "start": {"streamSid": "synthetic-latency"}}))
+
+        async def receiver() -> None:
+            async for raw in ws:
+                msg = json.loads(raw)
+                state["last_message"] = time.monotonic()
+                if msg["event"] == "stt" and state["stt_at"] is None:
+                    state["stt_at"] = time.monotonic()
+                elif msg["event"] == "timing" and msg.get("stage") == "stt" and state["stt_ms"] is None:
+                    state["stt_ms"] = msg["ms"]
+
+        async def send_frame(frame: np.ndarray) -> None:
+            pcm = (np.clip(frame, -1, 1) * 32767).astype(np.int16).tobytes()
+            await ws.send(json.dumps({"event": "media", "media": {"payload": base64.b64encode(pcm).decode()}}))
+            await asyncio.sleep(FRAME / RATE)
+
+        recv_task = asyncio.create_task(receiver())
+        silence = np.zeros(FRAME, dtype=np.float32)
+        try:
+            for line in lines:
+                state.update(stt_at=None, stt_ms=None)
+                for i in range(0, len(line), FRAME):
+                    frame = line[i:i + FRAME]
+                    await send_frame(np.pad(frame, (0, FRAME - len(frame))))
+                ended = time.monotonic()
+                # Silence ends the utterance; then wait until the agent has gone quiet.
+                deadline = ended + 60
+                while time.monotonic() < deadline:
+                    await send_frame(silence)
+                    if state["stt_at"] is not None and time.monotonic() - state["last_message"] > QUIET_SECONDS:
+                        break
+                if state["stt_at"] is None or state["stt_ms"] is None:
+                    raise RuntimeError(f"no stt answer from port {port}")
+                results.append((float(state["stt_ms"]), (state["stt_at"] - ended) * 1000))
+        finally:
+            recv_task.cancel()
+    return results
+
+
+def utterance_checks(events: list[dict], first_line_seconds: float) -> dict[str, bool]:
+    """Checks on the live transcript events of one call."""
+    partials: dict[int, list[dict]] = {}
+    for e in events:
+        if e["event"] == "partial":
+            partials.setdefault(e["utterance"], []).append(e)
+    stt_utterances = [e["utterance"] for e in events if e["event"] == "stt"]
+
+    def before_first_stt(utterance: int) -> int:
+        count = 0
+        for e in events:
+            if e["event"] == "stt" and e["utterance"] == utterance:
+                break
+            if e["event"] == "partial" and e["utterance"] == utterance and not e.get("done"):
+                count += 1
+        return count
+
+    never_shrinks = True
+    for items in partials.values():
+        settled = ""
+        for e in items:
+            if e.get("done"):
+                continue
+            new = e["settled"]
+            never_shrinks &= new.startswith(settled)
+            settled = new
+    closed = all(
+        u in stt_utterances or any(e.get("done") for e in items) for u, items in partials.items()
+    )
+    checks = {
+        "settled text never shrinks": never_shrinks,
+        "every utterance with partials is closed": closed,
+    }
+    if first_line_seconds >= PARTIAL_MIN_LINE_SECONDS:
+        checks["at least 2 partials before the first stt"] = (
+            bool(stt_utterances) and before_first_stt(stt_utterances[0]) >= 2
+        )
+    return checks
+
+
+async def compare_latency(port_on: int, port_off: int, kokoro: Kokoro) -> bool:
+    lines = [say(kokoro, text) for text in LATENCY_LINES]
+    warm_up = say(kokoro, WARM_UP_LINE)
+    medians: dict[str, tuple[float, float]] = {}
+    for label, port in (("on", port_on), ("off", port_off)):
+        # The first line is a throwaway; only the rest is measured.
+        measured = (await measure_latency(port, [warm_up] + lines))[1:]
+        medians[label] = (
+            statistics.median(r[0] for r in measured),
+            statistics.median(r[1] for r in measured),
+        )
+        print(f"live transcript {label:<3} (port {port}): "
+              f"median stt {medians[label][0]:.0f} ms, "
+              f"median end of line to stt event {medians[label][1]:.0f} ms over {len(measured)} lines")
+    stt_diff = medians["on"][0] - medians["off"][0]
+    end_diff = medians["on"][1] - medians["off"][1]
+    print(f"on minus off: stt {stt_diff:+.0f} ms, end of line to stt event {end_diff:+.0f} ms")
+    ok = stt_diff <= MAX_SLOWER_MS and end_diff <= MAX_SLOWER_MS
+    print(f"{'PASS' if ok else 'FAIL'}  live transcript adds at most {MAX_SLOWER_MS} ms")
+    return ok
+
+
+async def run(port: int, interrupt_after: float, timeout: float,
+              port_off: int | None = None, compare: bool = False) -> int:
     # The same model files the server's TTS loads (KOKORO_MODEL_PATH / KOKORO_VOICES_PATH).
     kokoro = Kokoro(settings.KOKORO_MODEL_PATH, settings.KOKORO_VOICES_PATH)
     line_1, line_2 = say(kokoro, LINE_1), say(kokoro, LINE_2)
+    if compare and port_off is None:
+        raise SystemExit("--compare-latency needs --port-off")
 
     start = time.monotonic()
     timeline: list[tuple[float, str, object]] = []
@@ -110,9 +238,13 @@ async def run(port: int, interrupt_after: float, timeout: float) -> int:
             a == "clear" and b == "interrupt" for a, b in zip(kinds, kinds[1:])
         ),
         "agent audio after interrupt": state["audio_after"] > 0,
+        **utterance_checks(events, len(line_1) / RATE),
     }
     for name, ok in checks.items():
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
+    if compare:
+        await asyncio.sleep(2)  # let the servers release the call before the next connection
+        checks["live transcript adds at most 50 ms"] = await compare_latency(port, port_off, kokoro)
     return 0 if all(checks.values()) else 1
 
 
@@ -122,8 +254,12 @@ def main() -> None:
     parser.add_argument("--interrupt-after", type=float, default=1.5,
                         help="seconds of agent audio before the caller cuts in")
     parser.add_argument("--timeout", type=float, default=60.0, help="total call length in seconds")
+    parser.add_argument("--port-off", type=int,
+                        help="port of a server started with LIVE_TRANSCRIPT=false, for --compare-latency")
+    parser.add_argument("--compare-latency", action="store_true",
+                        help="compare the final transcript's timing with live transcripts on (--port) and off (--port-off)")
     args = parser.parse_args()
-    sys.exit(asyncio.run(run(args.port, args.interrupt_after, args.timeout)))
+    sys.exit(asyncio.run(run(args.port, args.interrupt_after, args.timeout, args.port_off, args.compare_latency)))
 
 
 if __name__ == "__main__":

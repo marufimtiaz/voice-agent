@@ -91,6 +91,7 @@ The call page is a single screen for the St. Brigid's front desk:
   - **Browser's echo canceller** uses the browser's built-in one instead. The browser doesn't say how much echo it removes, so the readout shows a dash.
 
   Try the browser's if the agent keeps cutting itself off while you are quiet, or the readout stays at a few dB. Go back to ours if the browser's muffles or cuts off your voice when you talk over the agent. With headphones there is little echo and either works.
+- **Typing box.** Your words appear here as you speak, as live text that firms up while you talk. What the agent acts on is the final transcript, sent when you pause; the live text is only a preview, and it turns itself off for the call if the machine is too slow to keep up. Set `LIVE_TRANSCRIPT=false` to switch it off.
 - **Conversation.** The transcript as it happens, with tool calls such as availability checks shown inline.
 - **Appointment book.** The day's schedule in 15-minute slots for each doctor. Slots the agent is checking are highlighted, and a slot booked during the call shows as "booked now". The page only ever receives the caller's own appointment details; other patients' details are never sent to the browser.
 
@@ -159,6 +160,8 @@ Settings are loaded from `.env` by `src/voice_agent/config.py`.
 | `OUTPUT_SAMPLE_RATE` | `24000` | Configured device-output rate; WebSocket output is resampled to `SAMPLE_RATE`. |
 | `CHANNELS` | `1` | Audio channel count for device input. |
 | `BLOCK_SIZE` | `512` | Audio input frames per buffer. |
+| `LIVE_TRANSCRIPT` | `true` | Shows the caller's words in the typing box while they speak. Only a preview: the agent acts on the final transcript, which is no later than without it. |
+| `PARTIAL_INTERVAL_SECONDS` | `0.5` | How often, while the caller speaks, the live transcript is refreshed. |
 
 `IO_MODE` and `OLLAMA_URL` are currently defined in settings but are not wired into the active browser or CLI runtime paths.
 
