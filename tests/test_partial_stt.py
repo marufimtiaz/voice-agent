@@ -219,12 +219,12 @@ async def test_result_finished_after_the_next_call_connected_is_dropped(run_part
 
 async def test_slow_pass_turns_partials_off_for_the_call(run_partials, caplog):
     caplog.set_level(logging.DEBUG)
-    model = FakeWhisper("one", "one two", "one two three", "hello", seconds=0.45)
+    model = FakeWhisper("one", "one two", "one two three", "hello", seconds=0.6)
     run_partials(model)
 
     queues.partial_audio.put(snapshot(seconds=1.0))
     await model.wait_started()
-    await asyncio.sleep(0.5)
+    await asyncio.sleep(0.7)
     model.seconds = 0.0  # later passes would be quick, but partials are off now
     for seconds in (1.5, 2.0):
         queues.partial_audio.put(snapshot(seconds=seconds))
@@ -240,6 +240,21 @@ async def test_slow_pass_turns_partials_off_for_the_call(run_partials, caplog):
     queues.partial_audio.put(snapshot(utterance=5))
     event = await next_event()
     assert event["utterance"] == 5 and event["event"] == "partial"
+
+
+async def test_pass_under_the_limit_keeps_partials_on(run_partials, caplog):
+    caplog.set_level(logging.DEBUG)
+    model = FakeWhisper("one", "one two", "one two three", seconds=0.45)
+    run_partials(model)
+
+    queues.partial_audio.put(snapshot(seconds=1.0))
+    first = await next_event()
+    assert first["event"] == "partial"
+    queues.partial_audio.put(snapshot(seconds=2.0))
+    await next_event()
+    warnings = [r for r in caplog.records
+                if r.name == "PartialSTT" and r.levelno == logging.WARNING]
+    assert warnings == []
 
 
 async def test_gap_between_passes_is_at_least_twice_the_recent_pass_time(run_partials, monkeypatch):

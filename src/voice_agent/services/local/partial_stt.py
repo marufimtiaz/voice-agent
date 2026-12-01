@@ -25,8 +25,13 @@ def transcribe(model: Any, audio: np.ndarray) -> str:
 
 class PartialSTTService(BaseService):
     # A pass slower than this turns partials off for the rest of the call: answer
-    # speed wins over the preview.
-    PARTIAL_MAX_RUN_SECONDS = 0.4
+    # speed wins over the preview. A preview pass can only start while the caller is
+    # speaking (the VAD clears the waiting snapshot at the first trailing-silence
+    # window, and the service drops a held snapshot), and the final waits for the
+    # 0.6 s end-of-turn silence. So any pass shorter than that silence finishes before
+    # the final starts, and 0.55 s leaves a margin. Real calls on a GTX 1650 take
+    # about 380-450 ms per pass.
+    PARTIAL_MAX_RUN_SECONDS = 0.55
     # Weight of the newest pass in the recent pass time.
     PASS_TIME_ALPHA = 0.5
     # How often to look again while waiting for the gate.

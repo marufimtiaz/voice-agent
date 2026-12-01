@@ -161,9 +161,13 @@ final bubble is announced by the conversation log, as today.
    That is the flicker anti-goal.
 
 **Speed on the reference machine.** Measured on the owner's machine (GTX 1650, CUDA,
-`base.en`, int8): one Whisper pass takes 150–190 ms for 1–5 s of speech. That is well
-under the 0.6 s end-of-turn silence, so a partial started just before the silence is
-done before the final starts.
+`base.en`, int8): a back-to-back loop of passes took 150–190 ms for 1–5 s of speech,
+but that overstated real calls. In a real call, passes (and even final transcripts)
+take about 380–450 ms on this GPU. That is still under the 0.6 s end-of-turn silence,
+and a preview pass can only start while the caller is speaking (the VAD clears the
+waiting snapshot at the first trailing-silence window and the service drops a held
+snapshot), so any pass shorter than the silence finishes before the final starts.
+The limit is therefore 0.55 s.
 
 The same run shows why agreement matters. A 3 s cut read "...Dr. Smith next month";
 the 4 s cut corrected it to "next Monday".
@@ -172,7 +176,7 @@ the 4 s cut corrected it to "next Monday".
 the partial transcriber tracks how long its passes take.
 - It waits at least twice the recent pass time between passes, and never less than
   `PARTIAL_INTERVAL_SECONDS`.
-- If a pass takes longer than 0.4 s, it stops partials for the rest of the call and
+- If a pass takes longer than 0.55 s, it stops partials for the rest of the call and
   logs a warning once. The box then shows only its idle text, and the final bubble
   still appears.
 
