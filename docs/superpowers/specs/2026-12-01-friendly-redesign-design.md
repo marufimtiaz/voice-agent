@@ -293,7 +293,8 @@ more than one delayed final per call.
   iPhone Safari.
 - During a call the caller's words appear in the box within about a second of starting
   to speak. Settled words never change, and the bubble replaces the box on the pause.
-- The agent answers no later than before (see the end-to-end check).
+- The agent answers no later than before, measured by the end-to-end check (at most one
+  final per call can be delayed by a single slow preview pass; see How it works).
 - All existing behaviour from the 2026-11-29 design still works: traces, readouts, cut
   off, echo switch, the schedule following the agent and booked-now.
 - All test suites pass.

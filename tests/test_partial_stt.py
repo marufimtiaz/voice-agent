@@ -283,7 +283,7 @@ async def test_two_slow_passes_in_three_turn_previews_off(run_partials, caplog, 
     assert event["utterance"] == 5 and event["event"] == "partial"
 
 
-async def test_slow_fast_slow_turns_previews_off(run_partials, caplog):
+async def test_slow_fast_slow_turns_previews_off(run_partials, caplog, wide_hard_limit):
     # The window is the last 3 passes, not 2 in a row: a fast pass between two slow
     # ones does not save previews.
     caplog.set_level(logging.DEBUG)
