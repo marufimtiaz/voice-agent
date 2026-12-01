@@ -9,7 +9,9 @@ unless the events the browser relies on all arrived.
 
 With --compare-latency it also runs the same lines against a second server
 (--port-off) started with LIVE_TRANSCRIPT=false, and fails if live transcripts
-make the final transcript more than 50 ms later (median) than without them.
+make the final transcript more than 50 ms later (median) than without them, or if
+the "on" server did not send partials on every measured line, or the "off" server
+sent any (otherwise the comparison is not partials on against partials off).
 """
 import argparse
 import asyncio
@@ -49,11 +51,12 @@ def say(kokoro: Kokoro, text: str) -> np.ndarray:
     return resample_audio(audio, rate, RATE).astype(np.float32)
 
 
-async def measure_latency(port: int, lines: list[np.ndarray]) -> list[tuple[float, float]]:
+async def measure_latency(port: int, lines: list[np.ndarray]) -> list[tuple[float, float, int]]:
     """Speak each line to the server in real time, one at a time, and return for each
-    (the server's own stt timing in ms, ms from the end of the line to the stt event)."""
-    state = {"last_message": time.monotonic(), "stt_at": None, "stt_ms": None}
-    results: list[tuple[float, float]] = []
+    (the server's own stt timing in ms, ms from the end of the line to the stt event,
+    the number of live-transcript partials sent for the line, `done` ones not counted)."""
+    state = {"last_message": time.monotonic(), "stt_at": None, "stt_ms": None, "partials": 0}
+    results: list[tuple[float, float, int]] = []
 
     async with websockets.connect(f"ws://localhost:{port}/media-stream") as ws:
         await ws.send(json.dumps({"event": "start", "start": {"streamSid": "synthetic-latency"}}))
@@ -62,7 +65,9 @@ async def measure_latency(port: int, lines: list[np.ndarray]) -> list[tuple[floa
             async for raw in ws:
                 msg = json.loads(raw)
                 state["last_message"] = time.monotonic()
-                if msg["event"] == "stt" and state["stt_at"] is None:
+                if msg["event"] == "partial" and not msg.get("done"):
+                    state["partials"] += 1
+                elif msg["event"] == "stt" and state["stt_at"] is None:
                     state["stt_at"] = time.monotonic()
                 elif msg["event"] == "timing" and msg.get("stage") == "stt" and state["stt_ms"] is None:
                     state["stt_ms"] = msg["ms"]
@@ -76,7 +81,7 @@ async def measure_latency(port: int, lines: list[np.ndarray]) -> list[tuple[floa
         silence = np.zeros(FRAME, dtype=np.float32)
         try:
             for line in lines:
-                state.update(stt_at=None, stt_ms=None)
+                state.update(stt_at=None, stt_ms=None, partials=0)
                 for i in range(0, len(line), FRAME):
                     frame = line[i:i + FRAME]
                     await send_frame(np.pad(frame, (0, FRAME - len(frame))))
@@ -89,7 +94,8 @@ async def measure_latency(port: int, lines: list[np.ndarray]) -> list[tuple[floa
                         break
                 if state["stt_at"] is None or state["stt_ms"] is None:
                     raise RuntimeError(f"no stt answer from port {port}")
-                results.append((float(state["stt_ms"]), (state["stt_at"] - ended) * 1000))
+                results.append((float(state["stt_ms"]), (state["stt_at"] - ended) * 1000,
+                                state["partials"]))
         finally:
             recv_task.cancel()
     return results
@@ -135,10 +141,21 @@ def utterance_checks(events: list[dict], first_line_seconds: float) -> dict[str,
     return checks
 
 
+def partials_check(on: list[int], off: list[int]) -> dict[str, bool]:
+    """Whether the comparison really was partials on against partials off, from the
+    partials each server sent per measured line. A slow pass turns partials off for
+    the rest of a call, so "on" must have sent some on every line, not just once."""
+    return {
+        "live transcript on: partials on every measured line": bool(on) and all(n > 0 for n in on),
+        "live transcript off: no partials": sum(off) == 0,
+    }
+
+
 async def compare_latency(port_on: int, port_off: int, kokoro: Kokoro) -> bool:
     lines = [say(kokoro, text) for text in LATENCY_LINES]
     warm_up = say(kokoro, WARM_UP_LINE)
     medians: dict[str, tuple[float, float]] = {}
+    partials: dict[str, list[int]] = {}
     for label, port in (("on", port_on), ("off", port_off)):
         # The first line is a throwaway; only the rest is measured.
         measured = (await measure_latency(port, [warm_up] + lines))[1:]
@@ -146,24 +163,31 @@ async def compare_latency(port_on: int, port_off: int, kokoro: Kokoro) -> bool:
             statistics.median(r[0] for r in measured),
             statistics.median(r[1] for r in measured),
         )
+        partials[label] = [r[2] for r in measured]
         print(f"live transcript {label:<3} (port {port}): "
               f"median stt {medians[label][0]:.0f} ms, "
-              f"median end of line to stt event {medians[label][1]:.0f} ms over {len(measured)} lines")
+              f"median end of line to stt event {medians[label][1]:.0f} ms over {len(measured)} lines, "
+              f"partials per line {partials[label]}")
     stt_diff = medians["on"][0] - medians["off"][0]
     end_diff = medians["on"][1] - medians["off"][1]
     print(f"on minus off: stt {stt_diff:+.0f} ms, end of line to stt event {end_diff:+.0f} ms")
-    ok = stt_diff <= MAX_SLOWER_MS and end_diff <= MAX_SLOWER_MS
-    print(f"{'PASS' if ok else 'FAIL'}  live transcript adds at most {MAX_SLOWER_MS} ms")
-    return ok
+    checks = {
+        **partials_check(partials["on"], partials["off"]),
+        f"live transcript adds at most {MAX_SLOWER_MS} ms":
+            stt_diff <= MAX_SLOWER_MS and end_diff <= MAX_SLOWER_MS,
+    }
+    for name, ok in checks.items():
+        print(f"{'PASS' if ok else 'FAIL'}  {name}")
+    return all(checks.values())
 
 
 async def run(port: int, interrupt_after: float, timeout: float,
               port_off: int | None = None, compare: bool = False) -> int:
+    if compare and port_off is None:
+        raise SystemExit("--compare-latency needs --port-off")
     # The same model files the server's TTS loads (KOKORO_MODEL_PATH / KOKORO_VOICES_PATH).
     kokoro = Kokoro(settings.KOKORO_MODEL_PATH, settings.KOKORO_VOICES_PATH)
     line_1, line_2 = say(kokoro, LINE_1), say(kokoro, LINE_2)
-    if compare and port_off is None:
-        raise SystemExit("--compare-latency needs --port-off")
 
     start = time.monotonic()
     timeline: list[tuple[float, str, object]] = []
@@ -244,7 +268,7 @@ async def run(port: int, interrupt_after: float, timeout: float,
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
     if compare:
         await asyncio.sleep(2)  # let the servers release the call before the next connection
-        checks["live transcript adds at most 50 ms"] = await compare_latency(port, port_off, kokoro)
+        checks["latency comparison"] = await compare_latency(port, port_off, kokoro)
     return 0 if all(checks.values()) else 1
 
 
@@ -259,6 +283,8 @@ def main() -> None:
     parser.add_argument("--compare-latency", action="store_true",
                         help="compare the final transcript's timing with live transcripts on (--port) and off (--port-off)")
     args = parser.parse_args()
+    if args.compare_latency and args.port_off is None:
+        parser.error("--compare-latency needs --port-off")
     sys.exit(asyncio.run(run(args.port, args.interrupt_after, args.timeout, args.port_off, args.compare_latency)))
 
 
