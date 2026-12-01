@@ -23,6 +23,7 @@ class FakeWhisper:
     def __init__(self, *hypotheses: str, seconds: float = 0.0):
         self.hypotheses = list(hypotheses)
         self.seconds = seconds
+        self.delays: list[float] = []  # per-pass durations, used before `seconds`
         self.hold: threading.Event | None = None  # set to make passes wait for release
         self.started = threading.Event()
         self.passes: list[np.ndarray] = []
@@ -37,8 +38,9 @@ class FakeWhisper:
         self.started.set()
         if self.hold is not None:
             self.hold.wait(5)
-        if self.seconds:
-            time.sleep(self.seconds)
+        delay = self.delays.pop(0) if self.delays else self.seconds
+        if delay:
+            time.sleep(delay)
         text = self.hypotheses.pop(0) if self.hypotheses else ""
 
         def segments():  # faster-whisper decodes while the segments are iterated
@@ -217,28 +219,57 @@ async def test_result_finished_after_the_next_call_connected_is_dropped(run_part
     assert queues.ui_events.empty()
 
 
-async def test_slow_pass_turns_partials_off_for_the_call(run_partials, caplog):
+async def run_pass_and_wait(model: FakeWhisper, passes_before: int, seconds: float):
+    """Offer a snapshot, wait for its pass to start, then for it to finish."""
+    queues.partial_audio.put(snapshot(seconds=seconds))
+    for _ in range(400):
+        if len(model.passes) > passes_before:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.75)
+
+
+def warnings_logged(caplog) -> list:
+    return [r for r in caplog.records
+            if r.name == "PartialSTT" and r.levelno == logging.WARNING]
+
+
+async def test_a_single_slow_pass_keeps_previews_on(run_partials, caplog):
+    # One spike (say, TTS synthesis hogging the CPU) must not end previews.
     caplog.set_level(logging.DEBUG)
-    model = FakeWhisper("one", "one two", "one two three", "hello", seconds=0.6)
+    model = FakeWhisper("one", "slow", "one two", "one two three")
+    model.delays = [0.0, 0.6, 0.0, 0.0]
     run_partials(model)
 
-    queues.partial_audio.put(snapshot(seconds=1.0))
-    await model.wait_started()
-    await asyncio.sleep(0.7)
-    model.seconds = 0.0  # later passes would be quick, but partials are off now
-    for seconds in (1.5, 2.0):
+    for n, seconds in enumerate((1.0, 1.5, 2.0, 2.5)):
+        await run_pass_and_wait(model, n, seconds)
+
+    assert len(model.passes) == 4
+    # The slow pass's result is dropped as probably stale; the others are shown.
+    assert len(ui_events()) == 3
+    assert warnings_logged(caplog) == []
+
+
+async def test_two_slow_passes_in_three_turn_previews_off(run_partials, caplog):
+    caplog.set_level(logging.DEBUG)
+    model = FakeWhisper("one", "slow", "slow too", "later", "again")
+    model.delays = [0.0, 0.6, 0.6, 0.0, 0.0]
+    run_partials(model)
+
+    for n, seconds in enumerate((1.0, 1.5, 2.0)):
+        await run_pass_and_wait(model, n, seconds)
+    assert len(ui_events()) == 1  # only the first, fast pass
+    for seconds in (2.5, 3.0):
         queues.partial_audio.put(snapshot(seconds=seconds))
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.2)
 
     assert ui_events() == []
-    assert len(model.passes) == 1
-    warnings = [r for r in caplog.records
-                if r.name == "PartialSTT" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1
+    assert len(model.passes) == 3
+    assert len(warnings_logged(caplog)) == 1
 
-    queues.call_id += 1  # the next call
+    queues.call_id += 1  # the next call: previews are back on, warning allowed again
     queues.partial_audio.put(snapshot(utterance=5))
-    event = await next_event()
+    event = await next_event(2.0)
     assert event["utterance"] == 5 and event["event"] == "partial"
 
 

@@ -35,7 +35,7 @@ behaviour reference stays `docs/superpowers/specs/2026-11-29-frontend-overhaul-d
 - Partial and final transcript text is never logged above DEBUG.
 - Settings in `config.py`: `LIVE_TRANSCRIPT: bool = True` and
   `PARTIAL_INTERVAL_SECONDS: float = 0.5`. Constants: `PARTIAL_MAX_RUN_SECONDS = 0.55`
-  (a slower pass turns partials off for the call), and `PARTIAL_MAX_SECONDS = 25`
+  (a slower pass counts as slow; 2 of the last 3 slow passes turn partials off for the call), and `PARTIAL_MAX_SECONDS = 25`
   (no partials past 25 s of utterance).
 - **Server events:**
   - `{"event": "partial", "utterance": n, "settled": str, "tail": str}`
@@ -321,9 +321,12 @@ Run: `uv run pytest -q tests/test_agreement.py`. Expected: 6 passed.
   - `result_finished_after_the_next_call_connected_is_dropped`: `call_id` changes while
     a pass runs, and its result is not emitted (mirrors
     `tests/test_call_isolation.py::test_transcript_finished_after_the_next_call_connected_is_dropped`).
-  - `slow_pass_turns_partials_off_for_the_call`: a 0.6 s pass emits nothing more for
-    that call and logs one warning. A companion test shows a 0.45 s pass does not turn
-    previews off. A new `call_id` turns partials back on.
+  - `a_single_slow_pass_keeps_previews_on`: one 0.6 s pass among fast ones is not
+    emitted, but later passes still emit and no warning is logged.
+  - `two_slow_passes_in_three_turn_previews_off`: after two 0.6 s passes in three,
+    nothing more is emitted for that call and one warning is logged. A new `call_id`
+    turns partials back on. A companion test shows a 0.45 s pass does not turn
+    previews off.
   - `gap_between_passes_is_at_least_twice_the_recent_pass_time`: with
     `PARTIAL_INTERVAL_SECONDS` monkeypatched to 0.1 and 0.3 s passes, starts are at least
     0.6 s apart.

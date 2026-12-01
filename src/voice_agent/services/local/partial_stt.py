@@ -24,8 +24,10 @@ def transcribe(model: Any, audio: np.ndarray) -> str:
 
 
 class PartialSTTService(BaseService):
-    # A pass slower than this turns partials off for the rest of the call: answer
-    # speed wins over the preview. A preview pass can only start while the caller is
+    # A pass slower than this counts as slow. Previews turn off for the rest of the
+    # call when 2 of the last 3 passes were slow: a single spike (CPU contention, for
+    # example while TTS synthesis runs) should not end them, but a machine that is
+    # consistently slow still turns them off, so answer speed wins over the preview. A preview pass can only start while the caller is
     # speaking (the VAD clears the waiting snapshot at the first trailing-silence
     # window, and the service drops a held snapshot), and the final waits for the
     # 0.6 s end-of-turn silence. So any pass shorter than that silence finishes before
@@ -34,6 +36,9 @@ class PartialSTTService(BaseService):
     PARTIAL_MAX_RUN_SECONDS = 0.55
     # Weight of the newest pass in the recent pass time.
     PASS_TIME_ALPHA = 0.5
+    # How many recent passes are looked at, and how many of them must be slow.
+    SLOW_WINDOW = 3
+    SLOW_LIMIT = 2
     # How often to look again while waiting for the gate.
     POLL_SECONDS = 0.01
 
@@ -44,10 +49,10 @@ class PartialSTTService(BaseService):
         self.agreement = LocalAgreement()
         self.recent_pass_seconds: Optional[float] = None
         self.last_start = float("-inf")
-        self.warned_slow = False
         # Per-call state, reset when a new call shows up.
         self.call_id = queues.call_id
-        self.off = False              # a pass was too slow in this call
+        self.off = False              # too many recent passes were slow in this call
+        self.recent_slow: list[bool] = []  # whether each of the last passes was slow
         self.utterance: Optional[int] = None  # the utterance the agreement belongs to
         self.ended_through = -1       # highest utterance number ended in this call
 
@@ -65,6 +70,7 @@ class PartialSTTService(BaseService):
         if call_id != self.call_id:
             self.call_id = call_id
             self.off = False
+            self.recent_slow = []
             self.utterance = None
             self.ended_through = -1
             self.agreement.reset()
@@ -146,13 +152,15 @@ class PartialSTTService(BaseService):
             self.logger.debug("Dropping a partial from a call that has ended.")
             return
         if took > self.PARTIAL_MAX_RUN_SECONDS:
-            self.off = True
-            if not self.warned_slow:
-                self.warned_slow = True
+            # Probably stale by now, so not shown.
+            self.recent_slow = (self.recent_slow + [True])[-self.SLOW_WINDOW:]
+            if sum(self.recent_slow) >= self.SLOW_LIMIT:
+                self.off = True
                 self.logger.warning(
-                    f"A live-transcript pass took {took * 1000:.0f} ms; "
+                    f"Live-transcript passes are slow (latest {took * 1000:.0f} ms); "
                     "live transcript is off for the rest of the call.")
             return
+        self.recent_slow = (self.recent_slow + [False])[-self.SLOW_WINDOW:]
         if snapshot.utterance <= self.ended_through:
             return  # the final transcript takes over from here
         if not hypothesis:

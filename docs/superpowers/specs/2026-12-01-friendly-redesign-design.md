@@ -176,8 +176,10 @@ the 4 s cut corrected it to "next Monday".
 the partial transcriber tracks how long its passes take.
 - It waits at least twice the recent pass time between passes, and never less than
   `PARTIAL_INTERVAL_SECONDS`.
-- If a pass takes longer than 0.55 s, it stops partials for the rest of the call and
-  logs a warning once. The box then shows only its idle text, and the final bubble
+- A pass longer than 0.55 s is slow, and its result is not shown (it is likely stale).
+  One slow pass is tolerated, since a single spike can come from CPU contention (for
+  example TTS synthesis). If 2 of the last 3 passes were slow, it stops partials for
+  the rest of the call and logs a warning once per call. The box then shows only its idle text, and the final bubble
   still appears.
 
 Answer speed wins over the preview, every time.
