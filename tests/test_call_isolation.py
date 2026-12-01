@@ -124,8 +124,8 @@ class SlowWhisper:
 
 @pytest.fixture
 async def stt():
-    async def to_ui(text):
-        queues.emit({"event": "stt", "text": text})
+    async def to_ui(text, utterance):
+        queues.emit({"event": "stt", "text": text, "utterance": utterance})
 
     service = STTService(queues.transcribe, queues.llm_input, ui_callback=to_ui,
                          model=SlowWhisper(0.3))

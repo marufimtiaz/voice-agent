@@ -8,19 +8,23 @@ from faster_whisper import WhisperModel
 from voice_agent.services.base import BaseService
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import AudioChunk, queues
+from voice_agent.services.local.whisper_gate import WhisperGate
 
 class STTService(BaseService):
     def __init__(
         self, 
         input_queue: asyncio.Queue, 
         output_queue: asyncio.Queue,
-        ui_callback: Optional[Callable[[str], Awaitable[None]]] = None,
+        ui_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         model: Any = None,
+        gate: Optional[WhisperGate] = None,
     ):
         super().__init__(name="STT")
         self.input_queue = input_queue
         self.output_queue = output_queue
         self.ui_callback = ui_callback
+        # Shared with the live-preview pass, so this final always goes first.
+        self.gate = gate
         
         # --- CONFIGURATION ---
         # "tiny.en" is fastest (instant). "base.en" is smarter but slower.
@@ -61,7 +65,11 @@ class STTService(BaseService):
             
             # Run transcription in a separate thread to avoid blocking the event loop
             # This is critical for keeping audio input smooth
-            text = await loop.run_in_executor(None, self._transcribe, chunk.data)
+            if self.gate:
+                async with self.gate.final():
+                    text = await loop.run_in_executor(None, self._transcribe, chunk.data)
+            else:
+                text = await loop.run_in_executor(None, self._transcribe, chunk.data)
             duration_ms = (time.perf_counter() - start_time) * 1000
             
             if chunk.call_id != queues.call_id:
@@ -76,9 +84,11 @@ class STTService(BaseService):
                 await self.output_queue.put(text)
                 queues.emit({"event": "timing", "stage": "stt", "ms": round(duration_ms)})
                 if self.ui_callback:
-                    await self.ui_callback(text)
+                    await self.ui_callback(text, chunk.utterance)
             else:
                 self.logger.debug(f"STT Empty ({duration_ms:.1f} ms)")
+                # Nothing was said after all: the page drops its live draft.
+                queues.emit({"event": "partial", "utterance": chunk.utterance, "done": True})
             
             self.input_queue.task_done()
 

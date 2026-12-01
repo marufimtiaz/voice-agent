@@ -62,8 +62,8 @@ class ServiceManager:
 
     def _make_stt_callback(self):
         """Create callback for STT results to UI."""
-        async def callback(text: str):
-            queues.emit({"event": "stt", "text": text})
+        async def callback(text: str, utterance: int):
+            queues.emit({"event": "stt", "text": text, "utterance": utterance})
         return callback
     
     def _make_llm_callback(self):
