@@ -28,6 +28,8 @@ export function initialState() {
     scheduleDate: null,
     bookedNow: [],
     refetch: 0,
+    draft: null,
+    closedUtterance: -1,
   };
 }
 
@@ -76,6 +78,23 @@ function reduceTool(state, ev) {
   return next;
 }
 
+// Closes utterance n: its draft goes, unless a newer utterance's draft is showing.
+function closeUtterance(state, n) {
+  const closedUtterance = Math.max(state.closedUtterance, n);
+  const draft = state.draft && state.draft.utterance <= n ? null : state.draft;
+  return { ...state, draft, closedUtterance };
+}
+
+function reducePartial(state, ev) {
+  if (ev.done) return closeUtterance(state, ev.utterance);
+  if (ev.utterance <= state.closedUtterance) return state;
+  if (state.draft && ev.utterance < state.draft.utterance) return state;
+  return {
+    ...state,
+    draft: { utterance: ev.utterance, settled: ev.settled ?? '', tail: ev.tail ?? '' },
+  };
+}
+
 function reduceCall(state, ev) {
   switch (ev.phase) {
     case 'connecting':
@@ -89,11 +108,13 @@ function reduceCall(state, ev) {
         focus: null,
         turnActive: false,
         playing: false,
+        draft: null,
+        closedUtterance: -1,
       };
     case 'in_call':
       return { ...state, page: 'in_call', error: null };
     case 'ended':
-      return { ...state, page: 'ended', turnActive: false, playing: false, focus: null };
+      return { ...state, page: 'ended', turnActive: false, playing: false, focus: null, draft: null };
     case 'error':
       return {
         ...state,
@@ -101,6 +122,7 @@ function reduceCall(state, ev) {
         error: ERROR_COPY[ev.reason] ?? ERROR_COPY.connection_lost,
         turnActive: false,
         playing: false,
+        draft: null,
         // The socket is gone, so no turn: done will come to clear the outline.
         focus: null,
       };
@@ -111,8 +133,14 @@ function reduceCall(state, ev) {
 
 export function reduce(state, ev) {
   switch (ev.event) {
-    case 'stt':
-      return { ...state, log: [...state.log, { kind: 'caller', text: ev.text }] };
+    case 'stt': {
+      const log = [...state.log, { kind: 'caller', text: ev.text }];
+      // Without an utterance number, close whatever draft is showing.
+      if (ev.utterance == null) return { ...state, log, draft: null };
+      return { ...closeUtterance(state, ev.utterance), log };
+    }
+    case 'partial':
+      return reducePartial(state, ev);
     case 'note':
       // Something the page itself reports mid-call, e.g. a canceller switch that failed.
       return { ...state, log: [...state.log, { kind: 'note', text: ev.text }] };

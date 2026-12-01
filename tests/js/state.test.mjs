@@ -215,3 +215,56 @@ test('test_note_action_adds_a_note_to_the_log', () => {
   assert.deepEqual(s.log, [{ kind: 'note', text: 'Kept our echo canceller.' }]);
   assert.equal(s.page, 'idle');
 });
+
+const partial = (utterance, settled = 'Hi', tail = 'there') => ({ event: 'partial', utterance, settled, tail });
+const done = (utterance) => ({ event: 'partial', utterance, done: true });
+const withDraft = (n) => run([partial(n)]);
+
+test('partial_sets_the_draft', () => {
+  const s = run([partial(3)]);
+  assert.deepEqual(s.draft, { utterance: 3, settled: 'Hi', tail: 'there' });
+  assert.equal(initialState().draft, null);
+  assert.equal(initialState().closedUtterance, -1);
+});
+
+test('partial_for_a_closed_or_older_utterance_is_ignored', () => {
+  const closed = run([{ event: 'stt', text: 'x', utterance: 4 }, partial(4), partial(2)]);
+  assert.equal(closed.draft, null);
+  const older = run([partial(5), partial(4, 'old', '')]);
+  assert.equal(older.draft.utterance, 5);
+  assert.equal(older.draft.settled, 'Hi');
+});
+
+test('stt_clears_only_its_own_or_older_draft', () => {
+  const kept = reduce(withDraft(5), { event: 'stt', text: 'x', utterance: 4 });
+  assert.equal(kept.draft.utterance, 5);
+  const cleared = reduce(withDraft(5), { event: 'stt', text: 'x', utterance: 5 });
+  assert.equal(cleared.draft, null);
+  assert.equal(cleared.closedUtterance, 5);
+});
+
+test('stt_without_an_utterance_closes_any_draft', () => {
+  assert.equal(reduce(withDraft(5), { event: 'stt', text: 'x' }).draft, null);
+});
+
+test('done_follows_the_same_rule_as_stt', () => {
+  const kept = reduce(withDraft(5), done(4));
+  assert.equal(kept.draft.utterance, 5);
+  assert.equal(kept.closedUtterance, 4);
+  const cleared = reduce(withDraft(5), done(5));
+  assert.equal(cleared.draft, null);
+  assert.equal(cleared.closedUtterance, 5);
+  assert.equal(reduce(cleared, done(2)).closedUtterance, 5);
+});
+
+test('call_connecting_ended_and_error_clear_the_draft', () => {
+  for (const ev of [
+    { event: 'call', phase: 'ended' },
+    { event: 'call', phase: 'error', reason: 'connection_lost' },
+  ]) {
+    assert.equal(reduce(withDraft(2), ev).draft, null);
+  }
+  const s = reduce(run([partial(2), done(1)]), { event: 'call', phase: 'connecting' });
+  assert.equal(s.draft, null);
+  assert.equal(s.closedUtterance, -1);
+});

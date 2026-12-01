@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  composerView,
+  renderComposer,
   dayHeading,
   formatDb,
   formatClock,
@@ -114,4 +116,52 @@ test('schedule_slot_states_meet_non_text_contrast', () => {
   assert.equal(colourOf('.key-free', 'box-shadow'), free);
   assert.equal(colourOf('.key-taken', 'background'), taken);
   assert.equal(colourOf('.key-off', 'background'), hatch);
+});
+
+test('composer_view_by_page_and_draft', () => {
+  const before = {
+    text: 'Start a call to talk to the receptionist.',
+    hint: 'Your words appear here as you speak',
+  };
+  const at = (page, draft = null) => composerView({ ...initialState(), page, draft });
+  assert.deepEqual(at('idle'), { mode: 'idle', settled: '', tail: '', ...before });
+  const waiting = at('in_call');
+  assert.equal(waiting.mode, 'waiting');
+  assert.equal(waiting.text, 'Start talking. Your words appear here.');
+  assert.equal(waiting.hint, 'Sent when you pause');
+  const hearing = at('in_call', { utterance: 1, settled: 'Hi', tail: ' there' });
+  assert.equal(hearing.mode, 'hearing');
+  assert.equal(hearing.settled, 'Hi');
+  assert.equal(hearing.tail, ' there');
+  const connecting = at('connecting');
+  assert.equal(connecting.mode, 'idle');
+  assert.equal(connecting.text, 'Connecting…');
+  assert.equal(connecting.hint, before.hint);
+  for (const page of ['ended', 'error']) {
+    assert.equal(at(page).mode, 'idle');
+    assert.equal(at(page).text, before.text);
+    assert.equal(at(page).hint, before.hint);
+  }
+});
+
+test('render_composer_uses_text_not_html', () => {
+  const fakeNode = (tag) => ({ tag, className: '', textContent: '', children: [] });
+  const doc = { createElement: fakeNode };
+  const draft = { children: [], replaceChildren(...kids) { this.children = kids; } };
+  const hint = { textContent: '' };
+  const el = {
+    ownerDocument: doc,
+    dataset: {},
+    querySelector: (sel) => (sel === '.draft' ? draft : hint),
+  };
+  renderComposer(el, {
+    ...initialState(),
+    page: 'in_call',
+    draft: { utterance: 1, settled: '<b>x</b>', tail: ' y' },
+  });
+  assert.equal(el.dataset.state, 'hearing');
+  assert.deepEqual(draft.children.map((n) => n.className), ['settled', 'tail', 'caret']);
+  assert.equal(draft.children[0].textContent, '<b>x</b>');
+  assert.equal(draft.children[1].textContent, ' y');
+  assert.equal(hint.textContent, 'Sent when you pause');
 });

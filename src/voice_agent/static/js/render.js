@@ -166,6 +166,51 @@ export function renderLog(el, log, { error = null } = {}) {
   if (atBottom) el.scrollTop = el.scrollHeight;
 }
 
+// ---------- Typing box ----------
+
+const BEFORE_CALL = {
+  text: 'Start a call to talk to the receptionist.',
+  hint: 'Your words appear here as you speak',
+};
+
+export function composerView(state) {
+  if (state.page === 'in_call') {
+    const hint = 'Sent when you pause';
+    if (state.draft) {
+      const { settled, tail } = state.draft;
+      return { mode: 'hearing', text: settled + tail, settled, tail, hint };
+    }
+    return {
+      mode: 'waiting',
+      text: 'Start talking. Your words appear here.',
+      settled: '',
+      tail: '',
+      hint,
+    };
+  }
+  const text = state.page === 'connecting' ? 'Connecting…' : BEFORE_CALL.text;
+  return { mode: 'idle', text, settled: '', tail: '', hint: BEFORE_CALL.hint };
+}
+
+export function renderComposer(el, state) {
+  const view = composerView(state);
+  const doc = el.ownerDocument ?? document;
+  const span = (cls, text) => {
+    const node = doc.createElement('span');
+    node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  el.dataset.state = view.mode;
+  const draft = el.querySelector('.draft');
+  if (view.mode === 'hearing') {
+    draft.replaceChildren(span('settled', view.settled), span('tail', view.tail), span('caret'));
+  } else {
+    draft.replaceChildren(view.text);
+  }
+  el.querySelector('.hint').textContent = view.hint;
+}
+
 // ---------- Readouts ----------
 
 const READOUTS = {

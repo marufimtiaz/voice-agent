@@ -5,6 +5,7 @@ import { initialState, reduce } from './state.js';
 import { addDays, firstWorkingDay } from './schedule.js';
 import {
   renderAecToggle,
+  renderComposer,
   renderLog,
   renderReadouts,
   renderSchedule,
@@ -20,6 +21,7 @@ const els = {
   callButton: $('callButton'),
   aecToggle: $('aecToggle'),
   log: $('log'),
+  composer: $('composer'),
   scheduleDate: $('scheduleDate'),
   scheduleGrid: $('scheduleGrid'),
   prev: $('schedulePrev'),
@@ -85,6 +87,10 @@ function render(prev) {
   renderReadouts(state);
   if (prev.log !== state.log || prev.error !== state.error) {
     renderLog(els.log, state.log, { error: state.error });
+  }
+
+  if (prev.draft !== state.draft || prev.page !== state.page) {
+    renderComposer(els.composer, state);
   }
 
   const dateChanged = prev.scheduleDate !== state.scheduleDate;
@@ -156,6 +162,7 @@ els.next.addEventListener('click', () => step(1));
 window.__voiceAgent = { dispatch };
 
 renderState(state);
+renderComposer(els.composer, state);
 renderAecToggle(els.aecToggle, aecMode);
 firstWorkingDay(async (date) => (await fetchDay(date)).day, todayIso())
   .then((day) => {
