@@ -379,12 +379,14 @@ export function renderState(state) {
   stateEl.textContent = label.text;
   stateEl.dataset.state = label.key;
 
-  // Only the label changes, so the phone icon stays.
+  // Only the label changes, so the phone icon stays. While connecting the
+  // button already reads End call and stays clickable: it is the only way out
+  // of an unanswered mic prompt or a socket that never opens (app.js ends the
+  // call, and Call.start() stops a mic granted after that).
   const button = document.getElementById('callButton');
   const live = state.page === 'connecting' || state.page === 'in_call';
   button.querySelector('.call-label').textContent = live ? 'End call' : 'Start call';
   button.dataset.mode = live ? 'end' : 'start';
-  button.disabled = state.page === 'connecting';
 
   updateClock(state.page);
 }

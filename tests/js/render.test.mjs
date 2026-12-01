@@ -8,6 +8,7 @@ import {
   formatParts,
   renderComposer,
   renderLog,
+  renderState,
   dayHeading,
   formatDb,
   formatClock,
@@ -396,4 +397,28 @@ test('readout_parts_split_number_and_unit', () => {
   assert.deepEqual(formatParts(null), { value: '—', unit: '' });
   assert.deepEqual(formatDbParts(18.4), { value: '18', unit: 'dB' });
   assert.deepEqual(formatDbParts(null), { value: '—', unit: 'dB' });
+});
+
+test('call_button_reads_end_call_and_stays_clickable_while_connecting', () => {
+  const nodes = {};
+  for (const id of ['agentState', 'timer', 'callButton']) nodes[id] = new FakeNode('div');
+  const label = new FakeNode('span');
+  label.className = 'call-label';
+  nodes.callButton.append(label);
+  nodes.callButton.disabled = false;
+  globalThis.document = { ...fakeDocument(), body: new FakeNode('body'), getElementById: (id) => nodes[id] };
+
+  for (const [page, text, mode] of [
+    ['idle', 'Start call', 'start'],
+    ['connecting', 'End call', 'end'],
+    ['in_call', 'End call', 'end'],
+    ['ended', 'Start call', 'start'],
+  ]) {
+    renderState({ ...initialState(), page });
+    assert.equal(document.body.dataset.page, page);
+    assert.equal(label.textContent, text, page);
+    assert.equal(nodes.callButton.dataset.mode, mode, page);
+    // A stalled connect (mic prompt left open, socket never opening) must be cancellable.
+    assert.equal(nodes.callButton.disabled, false, page);
+  }
 });

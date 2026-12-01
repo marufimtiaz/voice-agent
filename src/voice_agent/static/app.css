@@ -227,8 +227,6 @@ button {
 .call-button svg { width: 26px; height: 26px; fill: currentColor; flex: none; }
 .call-button[data-mode='end'] { background: var(--raspberry); color: #fff; }
 .call-button[data-mode='end']:hover { background: #AE2450; }
-.call-button:disabled { opacity: 0.6; cursor: progress; }
-.call-button[data-mode='end']:disabled:hover { background: var(--raspberry); }
 
 /* Voice traces: traces.js draws on the canvas; the baseline is "no signal". */
 .voices { display: flex; flex-direction: column; gap: 10px; }
