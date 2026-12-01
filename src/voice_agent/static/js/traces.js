@@ -5,7 +5,7 @@
 
 const WINDOW_MS = 8000;
 const REDUCED_CUT_MS = 3000;
-const FONT_PX = 10;
+const FONT_PX = 12;
 
 // Speech RMS sits around 0.02-0.3, so a square-root curve keeps quiet talk
 // visible without clipping loud talk. It only scales the drawing.
@@ -18,7 +18,7 @@ export class Trace {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.color = color;
-    this.cutColor = getComputedStyle(canvas).getPropertyValue('--cut').trim() || '#F07A6A';
+    this.cutColor = getComputedStyle(canvas).getPropertyValue('--cut').trim() || '#FF8FB0';
     this.reducedMotion = reducedMotion;
     this.samples = []; // { t, level }
     this.cuts = []; // timestamps of "cut off" marks
@@ -124,7 +124,7 @@ export class Trace {
 
   drawCutLabel(ctx, x, y, dpr, align) {
     ctx.fillStyle = this.cutColor;
-    ctx.font = `500 ${FONT_PX * dpr}px 'Chivo Mono', ui-monospace, monospace`;
+    ctx.font = `700 ${FONT_PX * dpr}px 'Figtree', 'Segoe UI', system-ui, sans-serif`;
     ctx.textAlign = align;
     ctx.textBaseline = 'bottom';
     ctx.fillText('cut off', x, y);

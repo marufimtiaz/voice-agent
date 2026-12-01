@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 
 import {
   composerView,
+  entryParts,
+  formatDbParts,
+  formatParts,
   renderComposer,
+  renderLog,
   dayHeading,
   formatDb,
   formatClock,
@@ -76,7 +80,7 @@ test('state_label_follows_page_then_agent_state', () => {
   assert.deepEqual(stateLabel({ ...s, page: 'in_call', turnActive: true }), { key: 'thinking', text: 'Thinking' });
   assert.deepEqual(
     stateLabel({ ...s, page: 'in_call', turnActive: true, playing: true }),
-    { key: 'speaking', text: 'Receptionist speaking' },
+    { key: 'speaking', text: 'Speaking' },
   );
   assert.deepEqual(stateLabel({ ...s, page: 'ended' }), { key: 'ended', text: 'Call ended' });
   assert.equal(stateLabel({ ...s, page: 'error' }).key, 'error');
@@ -164,4 +168,232 @@ test('render_composer_uses_text_not_html', () => {
   assert.equal(draft.children[0].textContent, '<b>x</b>');
   assert.equal(draft.children[1].textContent, ' y');
   assert.equal(hint.textContent, 'Sent when you pause');
+});
+
+// ---------- Conversation markup, against a minimal stand-in for the DOM ----------
+
+class FakeNode {
+  constructor(tag, text = null) {
+    this.tag = tag;
+    this.text = text; // set on text nodes only
+    this.children = [];
+    this.parent = null;
+    this.className = '';
+    this.attrs = {};
+    this.dataset = {};
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
+    const node = this;
+    this.classList = {
+      contains: (c) => node.className.split(/\s+/).includes(c),
+      add: (c) => {
+        if (!node.classList.contains(c)) node.className = `${node.className} ${c}`.trim();
+      },
+    };
+  }
+
+  get textContent() {
+    return this.text ?? this.children.map((c) => c.textContent).join('');
+  }
+
+  set textContent(value) {
+    this.replaceChildren(String(value));
+  }
+
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+  }
+
+  #adopt(kid) {
+    const node = typeof kid === 'string' ? new FakeNode('#text', kid) : kid;
+    node.parent?.removeChild(node);
+    node.parent = this;
+    return node;
+  }
+
+  append(...kids) {
+    for (const kid of kids) this.children.push(this.#adopt(kid));
+  }
+
+  insertBefore(kid, ref) {
+    const node = this.#adopt(kid);
+    const at = ref ? this.children.indexOf(ref) : -1;
+    if (at < 0) this.children.push(node);
+    else this.children.splice(at, 0, node);
+  }
+
+  removeChild(node) {
+    this.children = this.children.filter((c) => c !== node);
+    node.parent = null;
+  }
+
+  remove() {
+    this.parent?.removeChild(this);
+  }
+
+  replaceChildren(...kids) {
+    for (const c of this.children) c.parent = null;
+    this.children = [];
+    this.append(...kids);
+  }
+
+  cloneNode() {
+    const copy = new FakeNode(this.tag, this.text);
+    copy.className = this.className;
+    copy.append(...this.children.map((c) => c.cloneNode()));
+    return copy;
+  }
+
+  *descendants() {
+    for (const c of this.children) {
+      yield c;
+      yield* c.descendants();
+    }
+  }
+
+  matches(token) {
+    return token.startsWith('.') ? this.classList.contains(token.slice(1)) : this.tag === token;
+  }
+
+  // Supports 'tag', '.a', '.a .b' and ':scope > .a', which is all the tests and render.js ask.
+  querySelector(selector) {
+    const direct = selector.match(/^:scope > (\S+)$/);
+    if (direct) return this.children.find((c) => c.matches(direct[1])) ?? null;
+    const [first, ...rest] = selector.split(' ');
+    for (const node of this.descendants()) {
+      if (!node.matches(first)) continue;
+      if (!rest.length) return node;
+      const inner = node.querySelector(rest.join(' '));
+      if (inner) return inner;
+    }
+    return null;
+  }
+}
+
+function fakeDocument() {
+  return {
+    createElement: (tag) => new FakeNode(tag),
+    createElementNS: (_ns, tag) => new FakeNode(tag),
+  };
+}
+
+const TOOL = {
+  name: 'check_availability',
+  status: 'available',
+  summary: '→ available',
+  ms: 120,
+  focus: { date: '2026-12-07', doctor: 'Dr. Smith', time: '10:30' },
+};
+
+test('entry_parts_by_kind', () => {
+  assert.deepEqual(entryParts({ kind: 'caller', text: 'Hello' }), {
+    kind: 'caller', who: 'You', text: 'Hello', cutOff: false,
+    toolName: null, meta: '', result: null, resultClass: null, ms: null,
+  });
+  const agent = entryParts({ kind: 'agent', text: 'Hi', cutOff: true });
+  assert.equal(agent.who, 'Receptionist');
+  assert.equal(agent.cutOff, true);
+  assert.equal(entryParts({ kind: 'holding', text: 'Let me check that for you.' }).who, null);
+
+  const tool = entryParts({ kind: 'tool', text: TOOL.summary, tool: TOOL });
+  assert.equal(tool.kind, 'tool');
+  assert.equal(tool.toolName, 'check_availability');
+  assert.equal(tool.meta, 'Dr. Smith · Mon 10:30');
+  assert.equal(tool.result, 'available');
+  assert.equal(tool.resultClass, 'res-ok');
+  assert.equal(tool.ms, '120 ms');
+
+  const badge = (status, summary = `→ ${status}`) =>
+    entryParts({ kind: 'tool', text: summary, tool: { name: 'x', status, summary } });
+  for (const status of ['confirmed', 'rescheduled', 'cancelled']) {
+    assert.equal(badge(status).resultClass, 'res-done');
+  }
+  assert.equal(badge('success', '→ 3 doctors').resultClass, 'res-info');
+  assert.equal(badge('success', '→ 3 doctors').result, '3 doctors');
+  assert.equal(badge('failed', '→ failed: Slot already taken.').resultClass, 'res-info');
+  assert.equal(badge('error').resultClass, 'res-info');
+  assert.equal(entryParts({ kind: 'tool', text: '', tool: { status: 'busy' } }).toolName, 'tool');
+});
+
+function renderInto(log, opts) {
+  globalThis.document = fakeDocument();
+  const el = new FakeNode('div');
+  const intro = new FakeNode('div');
+  intro.className = 'intro idle';
+  el.append(intro);
+  renderLog(el, log, opts);
+  return el;
+}
+
+test('log_entry_markup_test', () => {
+  const log = [
+    { kind: 'caller', text: '<b>Hello</b>' },
+    { kind: 'holding', text: 'Let me check that for you.' },
+    { kind: 'tool', text: TOOL.summary, tool: TOOL },
+    { kind: 'agent', text: 'We have three doctors.', cutOff: true },
+    { kind: 'note', text: 'Switched back.' },
+  ];
+  const el = renderInto(log);
+  assert.equal(el.querySelector(':scope > .idle'), null);
+  const [you, hold, tool, her, note] = el.children;
+
+  assert.ok(you.classList.contains('you'));
+  assert.equal(you.querySelector('.who').textContent, 'You');
+  assert.equal(you.querySelector('.bubble').textContent, '<b>Hello</b>'); // text, not HTML
+
+  assert.ok(hold.classList.contains('aside') && hold.classList.contains('hold'));
+  assert.equal(hold.textContent, 'Let me check that for you.');
+
+  assert.ok(tool.classList.contains('aside') && tool.classList.contains('tool'));
+  assert.ok(tool.querySelector('.ico'));
+  assert.equal(tool.querySelector('b').textContent, 'check_availability');
+  assert.equal(tool.querySelector('.args').textContent, 'Dr. Smith · Mon 10:30');
+  const res = tool.querySelector('.res');
+  assert.ok(res.classList.contains('res-ok'));
+  assert.equal(res.textContent, 'available');
+  assert.equal(tool.querySelector('.ms').textContent, '120 ms');
+  assert.ok(tool.children.indexOf(res) < tool.children.indexOf(tool.querySelector('.ms')));
+
+  assert.ok(her.classList.contains('her') && her.classList.contains('cutoff'));
+  assert.ok(her.querySelector('.avatar'));
+  assert.equal(her.querySelector('.said').textContent, 'We have three doctors.');
+  assert.ok(her.querySelector('.who .cut-tag'));
+  assert.match(her.querySelector('.who').textContent, /^Receptionist\s*cut off$/);
+
+  assert.ok(note.classList.contains('note'));
+  assert.equal(note.textContent, 'Switched back.');
+
+  const failed = renderInto([], { error: 'The call dropped.' });
+  assert.ok(failed.children[0].classList.contains('entry-error'));
+});
+
+test('cut_off_after_render_tags_the_who_line', () => {
+  const agent = { kind: 'agent', text: 'We have three doctors.' };
+  const holding = { kind: 'holding', text: 'Let me check that for you.' };
+  const el = renderInto([holding, agent]);
+  const [hold, her] = el.children;
+  assert.ok(!her.classList.contains('cutoff'));
+  assert.equal(her.querySelector('.cut-tag'), null);
+
+  renderLog(el, [holding, { ...agent, cutOff: true }]);
+  assert.equal(el.children[1], her, 'updated in place');
+  assert.ok(her.classList.contains('cutoff'));
+  assert.ok(her.querySelector('.who .cut-tag'));
+  assert.equal(her.querySelector('.said').textContent, 'We have three doctors.');
+
+  renderLog(el, [{ ...holding, cutOff: true }, { ...agent, cutOff: true }]);
+  assert.equal(el.children[0], hold);
+  assert.ok(hold.classList.contains('cutoff'));
+  assert.equal(hold.children.at(-1).className, 'cut-tag');
+  // The agent line wasn't tagged a second time.
+  assert.equal([...her.descendants()].filter((n) => n.className === 'cut-tag').length, 1);
+});
+
+test('readout_parts_split_number_and_unit', () => {
+  assert.deepEqual(formatParts(490), { value: '490', unit: 'ms' });
+  assert.deepEqual(formatParts(1900), { value: '1.9', unit: 's' });
+  assert.deepEqual(formatParts(null), { value: '—', unit: '' });
+  assert.deepEqual(formatDbParts(18.4), { value: '18', unit: 'dB' });
+  assert.deepEqual(formatDbParts(null), { value: '—', unit: 'dB' });
 });

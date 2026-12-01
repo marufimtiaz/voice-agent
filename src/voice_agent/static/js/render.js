@@ -12,7 +12,7 @@ const MONTHS = [
 const AGENT_LABELS = {
   listening: 'Listening',
   thinking: 'Thinking',
-  speaking: 'Receptionist speaking',
+  speaking: 'Speaking',
 };
 
 const SLOT_WORDS = { free: 'free', taken: 'taken', off: 'not working', checking: 'being checked', new: 'booked now' };
@@ -44,6 +44,18 @@ export function formatMs(ms) {
 
 export function formatDb(db) {
   return db == null ? '— dB' : `${Math.round(db)} dB`;
+}
+
+// The same values split into the number and its unit, which the readouts set
+// in different sizes.
+export function formatParts(ms) {
+  if (ms == null) return { value: '—', unit: '' };
+  if (ms < 1000) return { value: String(Math.round(ms)), unit: 'ms' };
+  return { value: (ms / 1000).toFixed(1), unit: 's' };
+}
+
+export function formatDbParts(db) {
+  return { value: db == null ? '—' : String(Math.round(db)), unit: 'dB' };
 }
 
 export function formatClock(ms) {
@@ -90,31 +102,120 @@ function make(tag, className, text) {
 
 // ---------- Conversation ----------
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// A decorative inline icon: shapes are [tag, attributes] pairs.
+function icon(viewBox, shapes) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', viewBox);
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of shapes) {
+    const shape = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);
+    svg.append(shape);
+  }
+  return svg;
+}
+
+const ICONS = {
+  headset: ['0 0 24 24', [
+    ['path', { d: 'M4 14v-2a8 8 0 0 1 16 0v2' }],
+    ['rect', { x: 3, y: 13, width: 4, height: 6, rx: 2 }],
+    ['rect', { x: 17, y: 13, width: 4, height: 6, rx: 2 }],
+    ['path', { d: 'M19 19c0 1.5-2 2.5-5 2.5' }],
+  ]],
+  lookup: ['0 0 16 16', [['circle', { cx: 7, cy: 7, r: 4.5 }], ['path', { d: 'M10.5 10.5l3.5 3.5' }]]],
+  change: ['0 0 16 16', [['path', { d: 'M3 8.5l3 3 7-7.5' }]]],
+  tick: ['0 0 16 16', [['path', { d: 'M3.5 8.5l3 3 6-7' }]]],
+  cut: ['0 0 16 16', [['path', { d: 'M4 3v10M9 3l4 10' }]]],
+};
+
+const useIcon = (name) => icon(...ICONS[name]);
+
+// Tool statuses that changed the appointment book, and the one that found a slot open.
+const CHANGED = new Set(['confirmed', 'rescheduled', 'cancelled']);
+
+function resultClass(status) {
+  if (status === 'available') return 'res-ok';
+  if (CHANGED.has(status)) return 'res-done';
+  return 'res-info';
+}
+
+const WHO = { caller: 'You', agent: 'Receptionist' };
+
+// What one log entry shows, before any markup.
+export function entryParts(entry) {
+  const parts = {
+    kind: entry.kind,
+    who: WHO[entry.kind] ?? null,
+    text: entry.text,
+    cutOff: !!entry.cutOff,
+    toolName: null,
+    meta: '',
+    result: null,
+    resultClass: null,
+    ms: null,
+  };
+  if (entry.kind === 'tool') {
+    const ev = entry.tool;
+    parts.toolName = ev.name ?? 'tool';
+    parts.meta = toolMeta(ev);
+    parts.result = entry.text.replace(/^→\s*/, '');
+    parts.resultClass = resultClass(ev.status);
+    parts.ms = ev.ms != null ? formatMs(ev.ms) : null;
+  }
+  return parts;
+}
+
 function cutTag() {
-  return make('span', 'cut-tag', 'cut off');
+  const tag = make('span', 'cut-tag');
+  tag.append(useIcon('cut'), 'cut off');
+  return tag;
+}
+
+// Marks a rendered reply as cut off: the tag goes in its "Receptionist" line,
+// or at the end of a line that has none (the holding line).
+function markCutOff(node) {
+  node.classList.add('cutoff');
+  (node.querySelector('.who') ?? node).append(cutTag());
+  node.querySelector('.said')?.append(make('span', 'stop'));
+}
+
+function toolNode(parts) {
+  const node = make('div', 'entry aside tool');
+  const ico = make('span', 'ico');
+  ico.append(useIcon(parts.resultClass === 'res-done' ? 'change' : 'lookup'));
+  const label = make('span');
+  label.append(make('b', null, parts.toolName));
+  if (parts.meta) label.append(' ', make('span', 'args', parts.meta));
+  node.append(ico, label);
+  if (parts.result) {
+    const res = make('span', `res ${parts.resultClass}`);
+    if (parts.resultClass !== 'res-info') res.append(useIcon('tick'));
+    res.append(parts.result);
+    node.append(res);
+  }
+  if (parts.ms) node.append(make('span', 'ms', parts.ms));
+  return node;
 }
 
 function entryNode(entry) {
-  if (entry.kind === 'tool') {
-    const ev = entry.tool;
-    const node = make('div', 'entry entry-tool');
-    node.append(ev.name ?? 'tool');
-    const meta = toolMeta(ev);
-    if (meta) node.append(' ', make('span', 'tool-meta', meta));
-    node.append(make('br'), entry.text);
-    if (ev.ms != null) node.append(' ', make('span', 'tool-meta', `· ${formatMs(ev.ms)}`));
-    return node;
+  const parts = entryParts(entry);
+  let node;
+  if (parts.kind === 'tool') return toolNode(parts);
+  if (parts.kind === 'note') return make('p', 'entry aside note', parts.text);
+  if (parts.kind === 'holding') {
+    node = make('p', 'entry aside hold', parts.text);
+  } else if (parts.kind === 'caller') {
+    node = make('div', 'entry you');
+    node.append(make('span', 'who', parts.who), make('p', 'bubble', parts.text));
+  } else {
+    node = make('div', 'entry her');
+    const avatar = make('span', 'avatar');
+    avatar.append(useIcon('headset'));
+    node.append(avatar, make('p', 'who', parts.who), make('p', 'said', parts.text));
   }
-  if (entry.kind === 'note') return make('div', 'entry entry-note', entry.text);
-  if (entry.kind === 'holding') {
-    const node = make('div', 'entry entry-holding', entry.text);
-    if (entry.cutOff) node.append(cutTag());
-    return node;
-  }
-  const caller = entry.kind === 'caller';
-  const node = make('div', `entry entry-${caller ? 'caller' : 'agent'}`);
-  node.append(make('span', 'who', caller ? 'You' : 'Receptionist'), entry.text);
-  if (entry.cutOff) node.append(cutTag());
+  if (parts.cutOff) markCutOff(node);
   return node;
 }
 
@@ -146,7 +247,7 @@ export function renderLog(el, log, { error = null } = {}) {
     if (before) {
       // The only change the reducer makes to an existing entry is cutting it off.
       // Add the tag in place so the live region doesn't read the reply again.
-      if (entry.cutOff && !before.cutOff) view.nodes[i].append(cutTag());
+      if (entry.cutOff && !before.cutOff) markCutOff(view.nodes[i]);
       return;
     }
     view.nodes[i] = entryNode(entry);
@@ -214,16 +315,21 @@ export function renderComposer(el, state) {
 // ---------- Readouts ----------
 
 const READOUTS = {
-  stt: ['readoutStt', formatMs],
-  llm: ['readoutLlm', formatMs],
-  stop: ['readoutStop', formatMs],
-  erle: ['readoutErle', formatDb],
+  stt: ['readoutStt', formatParts],
+  llm: ['readoutLlm', formatParts],
+  stop: ['readoutStop', formatParts],
+  erle: ['readoutErle', formatDbParts],
 };
 
+// The number, then its unit in a <small>, both as text.
 export function renderReadouts(state) {
   for (const [key, [id, format]] of Object.entries(READOUTS)) {
-    const value = document.querySelector(`#${id} .readout-value`);
-    if (value) value.textContent = format(state.readouts[key]);
+    const el = document.querySelector(`#${id} .readout-value`);
+    if (!el) continue;
+    const { value, unit } = format(state.readouts[key]);
+    if (el.textContent === value + unit) continue;
+    el.replaceChildren(value);
+    if (unit) el.append(make('small', null, unit));
   }
 }
 
@@ -232,7 +338,7 @@ export function renderAecToggle(button, mode) {
   button.setAttribute('aria-pressed', String(mode === 'ours'));
 }
 
-// ---------- Top bar ----------
+// ---------- Call panel ----------
 
 const clock = { startedAt: null, timer: null };
 
@@ -264,16 +370,21 @@ function updateClock(page) {
   if (page === 'connecting') showClock(0);
 }
 
+// The page's phase goes on <body> for the CSS: it shows the timer from
+// connecting on (frozen after the call) and the "by voice" subline only before.
 export function renderState(state) {
+  document.body.dataset.page = state.page;
   const label = stateLabel(state);
   const stateEl = document.getElementById('agentState');
   stateEl.textContent = label.text;
   stateEl.dataset.state = label.key;
 
+  // Only the label changes, so the phone icon stays.
   const button = document.getElementById('callButton');
   const live = state.page === 'connecting' || state.page === 'in_call';
-  button.textContent = live ? 'End call' : 'Start call';
+  button.querySelector('.call-label').textContent = live ? 'End call' : 'Start call';
   button.dataset.mode = live ? 'end' : 'start';
+  button.disabled = state.page === 'connecting';
 
   updateClock(state.page);
 }
