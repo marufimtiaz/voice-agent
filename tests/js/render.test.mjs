@@ -8,6 +8,7 @@ import {
   formatParts,
   renderComposer,
   renderLog,
+  renderSchedule,
   renderState,
   dayHeading,
   formatDb,
@@ -22,6 +23,7 @@ import { initialState } from '../../src/voice_agent/static/js/state.js';
 import { readFileSync } from 'node:fs';
 
 const CSS = readFileSync(new URL('../../src/voice_agent/static/app.css', import.meta.url), 'utf8');
+const HTML = readFileSync(new URL('../../src/voice_agent/static/index.html', import.meta.url), 'utf8');
 
 // The declarations of the first rule whose selector is exactly `selector`.
 function rule(selector) {
@@ -106,21 +108,39 @@ test('tool_meta_names_the_slot_from_focus_never_patient_args', () => {
 
 test('schedule_slot_states_meet_non_text_contrast', () => {
   // WCAG 1.4.11: the marks that tell free, taken and not-working slots apart
-  // need 3:1 against the screen they sit on, and taken against booked-now.
-  const screen = colourOf(':root', '--screen');
-  const free = colourOf('.slot', 'box-shadow');
+  // need 3:1 against the paper sheet they sit on; the not-working label is
+  // text, so it needs 4.5:1.
+  const paper = colourOf(':root', '--paper');
+  const free = colourOf('.slot.free', 'border-color');
   const taken = colourOf('.slot.taken', 'background');
-  const hatch = colourOf('.slot.off', 'background');
   const booked = colourOf('.slot.new', 'background');
-  for (const [name, colour] of [['free outline', free], ['taken fill', taken], ['off hatch', hatch]]) {
-    assert.ok(contrast(colour, screen) >= 3, `${name} ${colour} is ${contrast(colour, screen).toFixed(2)}:1`);
+  const off = colourOf('.slot.off', 'background');
+  const offEdge = colourOf('.slot.off', 'border-color');
+  const offText = colourOf('.off-label', 'color');
+  for (const [name, colour] of [['free outline', free], ['taken fill', taken], ['off edge', offEdge]]) {
+    assert.ok(contrast(colour, paper) >= 3, `${name} ${colour} is ${contrast(colour, paper).toFixed(2)}:1`);
+  }
+  for (const ground of [paper, off]) {
+    assert.ok(contrast(offText, ground) >= 4.5, `off label on ${ground} is ${contrast(offText, ground).toFixed(2)}:1`);
   }
   assert.ok(contrast(taken, booked) >= 3, `taken vs booked now is ${contrast(taken, booked).toFixed(2)}:1`);
 
   // The legend draws each state the way the grid does.
-  assert.equal(colourOf('.key-free', 'box-shadow'), free);
+  assert.equal(colourOf('.key-free', 'border-color'), free);
   assert.equal(colourOf('.key-taken', 'background'), taken);
-  assert.equal(colourOf('.key-off', 'background'), hatch);
+  assert.equal(colourOf('.key-off', 'background'), off);
+  assert.equal(colourOf('.key-new', 'background'), booked);
+
+  // Booked now also carries a tick, in the grid and in the legend.
+  const legendNew = HTML.match(/<i class="key key-new"[^>]*>([\s\S]*?)<\/i>/);
+  assert.ok(legendNew, 'no booked-now legend key');
+  assert.match(legendNew[1], /<svg[\s\S]*<\/svg>/);
+
+  // The old dark sheet and its hatching are gone.
+  for (const token of ['--screen', '--slot', '--hatch', '--doc-1', '--tool']) {
+    assert.ok(!CSS.includes(`${token}:`), `${token} is still defined`);
+  }
+  assert.ok(!/repeating-linear-gradient/.test(CSS), 'hatching is still drawn');
 });
 
 test('composer_view_by_page_and_draft', () => {
@@ -421,4 +441,87 @@ test('call_button_reads_end_call_and_stays_clickable_while_connecting', () => {
     // A stalled connect (mic prompt left open, socket never opening) must be cancellable.
     assert.equal(nodes.callButton.disabled, false, page);
   }
+});
+
+// ---------- Appointment book markup ----------
+
+const BOOK = {
+  date: '2026-12-07',
+  slot_minutes: 15,
+  doctors: [
+    { name: 'Dr. Smith', specialization: 'Cardiologist', hours: ['09:00', '10:00'], booked: ['09:15', '09:30'] },
+    { name: 'Dr. Jones', specialization: 'Dermatologist', hours: ['08:30', '09:30'], booked: [] },
+    { name: 'Dr. House', specialization: 'Diagnostician', hours: null, booked: [] },
+  ],
+};
+
+function renderBook(marks) {
+  globalThis.document = fakeDocument();
+  const el = new FakeNode('div');
+  renderSchedule(el, BOOK, marks);
+  return el.children[0];
+}
+
+const cellsOf = (row) => row.children.filter((c) => c.tag === 'td');
+
+test('schedule_markup_test', () => {
+  const table = renderBook({
+    focus: { date: '2026-12-07', doctor: 'Dr. Smith', time: '09:00' },
+    bookedNow: ['2026-12-07|Dr. Smith|09:30'],
+  });
+  assert.equal(table.tag, 'table');
+  const [thead, tbody] = table.children;
+
+  // Head: an initial badge, the name and the specialization per doctor.
+  const heads = thead.children[0].children.slice(1);
+  assert.deepEqual(heads.map((th) => th.querySelector('.init').textContent), ['S', 'J', 'H']);
+  assert.deepEqual(heads.map((th) => th.querySelector('b').textContent), ['Dr. Smith', 'Dr. Jones', 'Dr. House']);
+  assert.deepEqual(
+    heads.map((th) => th.querySelector('.spec').textContent),
+    ['Cardiologist', 'Dermatologist', 'Diagnostician'],
+  );
+  assert.ok(heads[2].classList.contains('away'), 'a doctor off all day has a quiet badge');
+  assert.ok(heads.every((th) => th.scope === 'col'));
+
+  // Rows 08:30 to 09:45. Every row has a header; :15 and :45 keep theirs hidden.
+  const rows = tbody.children;
+  const times = rows.map((tr) => tr.children[0]);
+  assert.deepEqual(times.map((th) => th.textContent), ['8:30', '8:45', '9:00', '9:15', '9:30', '9:45']);
+  assert.ok(times.every((th) => th.tag === 'th' && th.scope === 'row'));
+  assert.deepEqual(
+    times.map((th) => th.className),
+    ['time t-half', 'time t-quarter', 'time t-hour', 'time t-quarter', 'time t-half', 'time t-quarter'],
+  );
+  assert.equal(times[1].children[0].className, 'vh');
+
+  // 08:30: Dr. Smith starts at 9:00 (one spanning cell for the run), Jones is
+  // free, House is off all day (one cell down the whole column).
+  const first = cellsOf(rows[0]);
+  assert.equal(first.length, 3);
+  assert.equal(first[0].className, 'slot off');
+  assert.equal(first[0].rowSpan, 2);
+  assert.equal(first[0].querySelector('.off-label').textContent, 'Starts at 9:00');
+  assert.equal(first[1].className, 'slot free');
+  assert.equal(first[2].rowSpan, 6);
+  assert.equal(first[2].querySelector('.off-label').textContent, 'Not working today');
+  assert.equal(cellsOf(rows[1]).length, 1, 'spanned cells are not repeated');
+
+  // 09:00 being checked, 09:15 taken, 09:30 booked now; Jones stops at 9:30.
+  const [checking] = cellsOf(rows[2]);
+  assert.equal(checking.className, 'slot checking');
+  const [taken] = cellsOf(rows[3]);
+  assert.equal(taken.className, 'slot taken');
+  assert.equal(taken.children[0].textContent, 'Taken');
+  const [booked, jonesOff] = cellsOf(rows[4]);
+  assert.equal(booked.className, 'slot new');
+  assert.equal(booked.children[0].tag, 'svg');
+  assert.equal(booked.children[1].textContent, 'Booked now');
+  assert.equal(jonesOff.rowSpan, 2);
+  assert.equal(jonesOff.querySelector('.off-label').textContent, 'Not working after 9:30');
+});
+
+test('schedule_header_takes_the_focus_outside_working_hours', () => {
+  const table = renderBook({ focus: { date: '2026-12-07', doctor: 'Dr. House', time: '09:00' }, bookedNow: [] });
+  const heads = table.children[0].children[0].children.slice(1);
+  assert.deepEqual(heads.map((th) => th.classList.contains('focus')), [false, false, true]);
 });

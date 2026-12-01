@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildRows, firstWorkingDay, focusInGrid, scrollTargetFor, slotState } from '../../src/voice_agent/static/js/schedule.js';
+import { buildRows, clockLabel, firstWorkingDay, focusInGrid, offLabel, scrollTargetFor, slotState } from '../../src/voice_agent/static/js/schedule.js';
 
 const day = (date, doctors) => ({ date, slot_minutes: 15, doctors });
 
@@ -85,6 +85,28 @@ test('focus_between_quarter_hours_outlines_the_slot_that_contains_it', () => {
   assert.equal(focusInGrid(DAY, { date: '2026-12-01', doctor: 'Dr A', time: '10:05' }), false);
   // A taken slot still reads as checked while it's in focus.
   assert.equal(slotState(DAY, 'Dr A', '09:15', { focus: { ...focus, doctor: 'Dr A', time: '09:29' } }), 'checking');
+});
+
+test('off_label_marks_the_start_of_each_run', () => {
+  // Rows run 09:00 to 10:15. Dr B starts at 09:30; Dr A stops at 10:00.
+  assert.equal(offLabel(DAY, 'Dr B', '09:00'), 'Starts at 9:30');
+  assert.equal(offLabel(DAY, 'Dr B', '09:15'), null);
+  assert.equal(offLabel(DAY, 'Dr A', '10:00'), 'Not working after 10:00');
+  assert.equal(offLabel(DAY, 'Dr A', '10:15'), null);
+  // Working rows have no label.
+  for (const time of ['09:00', '09:15', '09:30', '09:45']) assert.equal(offLabel(DAY, 'Dr A', time), null);
+  for (const time of ['09:30', '10:15']) assert.equal(offLabel(DAY, 'Dr B', time), null);
+  // A doctor off all day: the label goes on the first row only.
+  const withOff = day('2026-12-01', [...DAY.doctors, { name: 'Dr C', specialization: 'Eyes', hours: null, booked: [] }]);
+  assert.equal(offLabel(withOff, 'Dr C', '09:00'), 'Not working today');
+  for (const time of ['09:15', '09:30', '10:15']) assert.equal(offLabel(withOff, 'Dr C', time), null);
+  assert.equal(offLabel(withOff, 'Nobody', '09:00'), 'Not working today');
+});
+
+test('clock_label_drops_the_leading_zero', () => {
+  assert.equal(clockLabel('09:30'), '9:30');
+  assert.equal(clockLabel('12:00'), '12:00');
+  assert.equal(clockLabel('00:15'), '0:15');
 });
 
 test('test_first_working_day_skips_sunday', async () => {

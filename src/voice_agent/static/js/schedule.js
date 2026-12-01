@@ -38,6 +38,24 @@ export function buildRows(day) {
   return rows;
 }
 
+// A row time as the book shows it, without a leading zero: '09:30' -> '9:30'.
+export function clockLabel(hhmm) {
+  return hhmm.replace(/^0(?=\d:)/, '');
+}
+
+// The text for a doctor's not-working cell at this row, or null. Only the
+// first row of each not-working run gets one: the first row of the day for a
+// doctor who is off, the first row before they start, and their end time.
+export function offLabel(day, doctorName, time) {
+  const doctor = day.doctors.find((d) => d.name === doctorName);
+  const firstRow = buildRows(day)[0];
+  if (!doctor?.hours) return time === firstRow ? 'Not working today' : null;
+  const [start, end] = doctor.hours;
+  if (time === firstRow && toMinutes(time) < toMinutes(start)) return `Starts at ${clockLabel(start)}`;
+  if (time === end) return `Not working after ${clockLabel(end)}`;
+  return null;
+}
+
 // Priority: off, then new (booked this call), then checking (current focus), then taken.
 // 'new' needs the booking in the fetched day too: one made this call and then
 // cancelled or moved shows as free once the day is refetched.

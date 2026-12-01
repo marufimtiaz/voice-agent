@@ -120,12 +120,18 @@
       </div>
     </main>
 
-    <section class="panel schedule" aria-labelledby="scheduleDate">
-      <div class="schedule-head">
-        <button type="button" id="schedulePrev" class="day-step" aria-label="Previous day">‹</button>
-        <h2 id="scheduleDate" class="schedule-date" aria-live="polite">Loading…</h2>
-        <button type="button" id="scheduleNext" class="day-step" aria-label="Next day">›</button>
-        <span class="slot-note">15-min slots</span>
+    <section class="book" aria-labelledby="scheduleDate">
+      <div class="day">
+        <button type="button" id="schedulePrev" class="step" aria-label="Previous day">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4l-6 6 6 6"/></svg>
+        </button>
+        <div>
+          <h2 id="scheduleDate" aria-live="polite">Loading…</h2>
+          <p>Appointment book, 15-minute slots</p>
+        </div>
+        <button type="button" id="scheduleNext" class="step" aria-label="Next day">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4l6 6-6 6"/></svg>
+        </button>
       </div>
       <div id="scheduleGrid" class="schedule-grid">
         <p class="grid-note">Loading the appointment book…</p>
@@ -133,8 +139,8 @@
       <ul class="legend" aria-label="Legend">
         <li><i class="key key-free"></i>free</li>
         <li><i class="key key-taken"></i>taken</li>
-        <li><i class="key key-checking"></i>being checked</li>
-        <li><i class="key key-new"></i>booked now</li>
+        <li><i class="key key-checking"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="5" cy="5" r="3.2"/><path d="M7.5 7.5l3 3"/></svg></i>being checked</li>
+        <li><i class="key key-new"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></i>booked now</li>
         <li><i class="key key-off"></i>not working</li>
       </ul>
     </section>

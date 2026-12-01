@@ -20,6 +20,7 @@
   --raspberry: #C42D5A;
   --raspberry-light: #FF8FB0;
   --line: #7C9488;
+  --rule: #DCE5DF;
   --taken: #4E6B5F;
   --off: #E9EFEA;
 
@@ -27,17 +28,6 @@
   --caller: #9EE0BC;
   --agent: #F4B23C;
   --cut: #FF8FB0;
-  --screen: #0F1A1F;
-  /* The appointment book keeps its old dark look until it is restyled: the
-     screen above, slot outline/fill (3.4:1 on --screen), not-working hatch
-     (3.7:1), checking outline and the doctor swatches. */
-  --slot: #55707C;
-  --hatch: #5A7682;
-  --tool: #E8C35A;
-  --doc-1: #F2A0C4;
-  --doc-2: #B9A6F5;
-  --doc-3: #F5B97A;
-  --doc-4: #8FD3C8;
 
   --display: 'Fredoka', 'Nunito', ui-rounded, system-ui, sans-serif;
   --body: 'Figtree', 'Segoe UI', system-ui, sans-serif;
@@ -654,183 +644,277 @@ button {
 
 /* ---------- Appointment book ---------- */
 
-/* Its old dark sheet stays until the book is restyled: these tokens are
-   scoped to it so the light page's --ink doesn't reach its text. */
-.panel {
+.book {
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-
-.schedule {
-  --ink: #D7E3E8;
-  --ink-soft: #9FB3BB;
-  --dim: #7C9099;
-  --rule-2: #24363D;
-  --fs-label: 0.6875rem;
-  --fs-ui: 0.75rem;
-  --radius: 6px;
-  background: var(--screen);
-  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid #D5E0D9;
   border-radius: 28px;
   padding: 20px 18px 16px;
-  font-size: 0.75rem;
-  line-height: 1.45;
 }
-.schedule :focus-visible { outline-color: var(--tool); }
 
-/* Schedule */
-
-.schedule-head {
-  display: flex;
+.day {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 8px;
+  padding: 0 2px;
 }
-
-.schedule-date {
-  font-size: var(--fs-ui);
-  font-weight: 500;
-  min-width: 13.5em;
+.day h2 {
+  font: 600 22px/1.15 var(--display);
+  color: var(--spruce);
+  text-align: center;
+}
+.day p {
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--muted);
   text-align: center;
 }
 
-.day-step {
-  width: 28px;
-  height: 28px;
+.step {
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
-  padding: 0 0 2px;
-  border-radius: var(--radius);
-  border: 1px solid var(--rule-2);
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 1rem;
-  line-height: 1;
-  transition: border-color 120ms ease, color 120ms ease;
+  padding: 0;
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+  background: var(--paper);
+  transition: background-color 120ms ease;
 }
-.day-step:hover { border-color: var(--dim); color: var(--ink); }
-
-.slot-note {
-  margin-left: auto;
-  color: var(--dim);
-  font-size: var(--fs-label);
+.step:hover { background: var(--mist); }
+.step svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--spruce);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
+/* The grid scrolls inside the sheet; its width is the container the hour
+   lines measure. */
 .schedule-grid {
   flex: 1;
   min-height: 0;
+  margin: 12px -6px 0;
+  padding: 0 0 4px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  container-type: inline-size;
   scrollbar-width: thin;
-  scrollbar-color: var(--rule-2) transparent;
+  scrollbar-color: #B8C8BF transparent;
 }
 
 .grid-note {
-  padding: 18px 0;
-  color: var(--dim);
-  font-size: var(--fs-ui);
+  padding: 18px 8px;
+  font-size: 14px;
+  color: var(--muted);
 }
 
 /* Built by render.js:
-   table.slots > thead th[scope=col] (i.swatch + name, .focus when the doctor is in focus)
-                 tbody th.time[scope=row] + td.slot.{free|taken|off|checking|new} */
+   table.slots > thead th.doc[scope=col] (.init badge, b name, .spec; .away when
+                 off all day, .focus when the doctor is in focus but no cell is)
+                 tbody th.time.{t-hour|t-half|t-quarter}[scope=row]
+                     + td.slot.{free|taken|checking|new|off}
+   A not-working run is one td.slot.off spanning its rows, with .off-label on top. */
 .slots {
   width: 100%;
   table-layout: fixed;
   border-collapse: separate;
-  border-spacing: 3px;
-  font-size: var(--fs-label);
+  border-spacing: 6px;
+  font-size: 13px;
 }
 
 .slots thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
-  background: var(--screen);
+  z-index: 2;
+  padding: 4px 0 10px;
+  background: var(--paper);
+  /* Paper over the gap to the right, and the rule under the row across it. */
+  box-shadow: 6px 0 0 var(--paper), 0 1.5px 0 var(--rule), 6px 1.5px 0 var(--rule);
   text-align: left;
+  vertical-align: bottom;
   font-weight: 400;
-  color: var(--ink-soft);
-  padding: 0 3px 4px;
-  white-space: nowrap;
+  line-height: 1.2;
+}
+.slots thead th:first-child {
+  width: 46px;
+  box-shadow: -6px 0 0 var(--paper), 6px 0 0 var(--paper), 0 1.5px 0 var(--rule), 6px 1.5px 0 var(--rule);
+}
+
+.doc .init {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 5px;
+  border-radius: 50%;
+  background: var(--spruce);
+  color: #fff;
+  font: 600 15px/1 var(--display);
+}
+.doc:nth-child(odd) .init { background: var(--mint); color: var(--spruce); }
+.doc.away .init { background: var(--off); color: var(--muted); }
+.doc b,
+.doc .spec {
+  display: block;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
-.slots thead th:first-child { width: 3.6em; }
-.slots thead th.focus {
-  color: var(--tool);
-  box-shadow: inset 0 -1.5px 0 var(--tool);
+.doc b { font-size: 15px; font-weight: 700; color: var(--ink); }
+.doc .spec { font-size: 13px; color: var(--muted); line-height: 1.3; }
+.doc.focus .init { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--amber-dark); }
+.doc.focus b {
+  text-decoration: underline 2px dashed var(--amber-dark);
+  text-underline-offset: 3px;
 }
 
-.swatch {
-  display: inline-block;
-  width: 10px;
-  height: 2px;
-  margin-right: 5px;
-  vertical-align: middle;
-  background: var(--doc-1);
-}
-.slots thead th:nth-child(4n + 3) .swatch { background: var(--doc-2); }
-.slots thead th:nth-child(4n + 4) .swatch { background: var(--doc-3); }
-.slots thead th:nth-child(4n + 5) .swatch { background: var(--doc-4); }
-
+/* Times sit on the hour lines: bold on the hour, small on the half hour.
+   The :15 and :45 headers are for screen readers only. */
 .slots .time {
-  font-weight: 400;
+  position: relative;
+  padding: 0;
   text-align: left;
-  color: var(--dim);
+  vertical-align: top;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  padding-right: 4px;
+  transform: translateY(-7px);
 }
+.slots tbody tr:first-child .time { transform: none; }
+.t-hour { font-size: 14px; font-weight: 700; color: var(--ink); }
+.t-half { font-size: 12px; font-weight: 400; color: var(--muted); }
+.t-hour::after {
+  content: '';
+  position: absolute;
+  top: 4px; /* the middle of the gap above the row, after the label's lift */
+  left: 100%;
+  width: calc(100cqw - 100% - 16px); /* to the far edge of the slots */
+  border-top: 1px solid var(--rule);
+}
+.slots tbody tr:first-child .t-hour::after { top: -3px; }
 
 .slot {
-  position: relative; /* contains its .vh label inside the grid's scroller */
-  height: 19px;
-  border-radius: 3px;
-  box-shadow: inset 0 0 0 1px var(--slot);
+  position: relative; /* above the hour lines; contains its .vh label */
+  z-index: 1;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 9px;
+  vertical-align: middle;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Free is an outline, taken a solid fill, not working a thin hatch: shape
-   tells them apart as well as colour. */
-.slot.taken { background: var(--slot); box-shadow: none; }
-.slot.off {
-  box-shadow: none;
-  background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, var(--screen) 2px 6px);
+.slot svg {
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -3px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.slot.checking {
-  box-shadow: inset 0 0 0 1.5px var(--tool);
-  background: color-mix(in srgb, var(--tool) 8%, transparent);
+
+/* Free is an outline, taken a solid fill with a label, booked now marigold
+   with a tick and a label, being checked dashed, not working a flat tint
+   with a dotted edge and a label: they differ in shape as well as colour. */
+.slot.free {
+  border: 1.5px solid;
+  border-color: var(--line);
+  background: var(--paper);
+}
+.slot.taken {
+  background: var(--taken);
+  color: #fff;
 }
 .slot.new {
-  background: var(--caller);
-  color: var(--screen);
-  font-weight: 500;
-  padding-left: 5px;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--caller) 33%, transparent);
+  padding: 0 6px;
+  background: var(--marigold);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--ink);
+  font-size: 12.5px;
+}
+.slot.checking {
+  border: 2px dashed;
+  border-color: var(--amber-dark);
+  background: var(--marigold-pale);
+  color: var(--amber-dark);
+}
+.slot.off {
+  border: 1.5px dotted;
+  border-color: var(--line);
+  border-radius: 12px;
+  background: var(--off);
+  vertical-align: top;
+}
+/* Out of the flow so a short run keeps its row height; the cell clips it. */
+.off-label {
+  position: absolute;
+  inset: 4px 8px auto;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: normal;
+  color: var(--muted);
 }
 
 .legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 8px;
-  font-size: var(--fs-label);
-  color: var(--dim);
+  gap: 8px 16px;
+  margin-top: 12px;
+  padding: 12px 2px 0;
+  border-top: 1.5px solid var(--rule);
+  font-size: 14px;
+  color: var(--ink);
 }
+.legend li { display: flex; align-items: center; gap: 7px; }
 .key {
-  display: inline-block;
-  width: 10px;
-  height: 8px;
-  margin-right: 5px;
-  border-radius: 2px;
-  vertical-align: -1px;
+  flex: none;
+  width: 26px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
 }
-.key-free { box-shadow: inset 0 0 0 1px var(--slot); }
-.key-taken { background: var(--slot); }
-.key-checking { box-shadow: inset 0 0 0 1.5px var(--tool); }
-.key-new { background: var(--caller); }
-.key-off { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, var(--screen) 2px 6px); }
+.key svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.key-free {
+  border: 1.5px solid;
+  border-color: var(--line);
+}
+.key-taken { background: var(--taken); }
+.key-checking {
+  border: 2px dashed var(--amber-dark);
+  background: var(--marigold-pale);
+}
+.key-checking svg { width: 11px; height: 11px; stroke: var(--amber-dark); }
+.key-new {
+  background: var(--marigold);
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.key-off {
+  border: 1.5px dotted var(--line);
+  background: var(--off);
+}
 
 
 /* ---------- Narrower screens ---------- */
@@ -852,14 +936,8 @@ button {
   .slab { border-radius: 30px; overflow: visible; }
   .echo { margin-top: 0; }
   .log { flex: none; max-height: 72vh; mask-image: none; }
-  .schedule { padding: 18px 14px 14px; }
+  .book { padding: 18px 14px 14px; }
   .schedule-grid { flex: none; max-height: 62vh; }
-}
-
-@media (max-width: 640px) {
-  .schedule-date { min-width: 0; flex: 1; }
-  .slots .time, .slots thead th:first-child { position: sticky; left: 0; background: var(--screen); }
-  .day-step { width: 36px; height: 36px; }
 }
 
 @media (max-width: 480px) {
@@ -879,6 +957,10 @@ button {
   .intro-lead { font-size: 21px; }
   .composer { grid-template-columns: auto minmax(0, 1fr); margin: 4px 0 0; }
   .composer .hint { grid-column: 2; white-space: normal; }
+  .slots { border-spacing: 4px 6px; }
+  .slots thead th:first-child { width: 40px; }
+  .slot { padding: 0 6px; font-size: 12px; }
+  .slot.new svg { display: none; }
 }
 
 /* A squat window (a phone in landscape): give the columns a floor (each

@@ -1,7 +1,7 @@
 // DOM rendering for the call page. Every server-sent string goes in through
 // textContent, never innerHTML.
 import { agentState } from './state.js';
-import { buildRows, focusInGrid, scrollTargetFor, slotState } from './schedule.js';
+import { buildRows, clockLabel, focusInGrid, offLabel, scrollTargetFor, slotState } from './schedule.js';
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = [
@@ -15,7 +15,8 @@ const AGENT_LABELS = {
   speaking: 'Speaking',
 };
 
-const SLOT_WORDS = { free: 'free', taken: 'taken', off: 'not working', checking: 'being checked', new: 'booked now' };
+// Screen-reader words for the cells that show no text of their own.
+const SLOT_WORDS = { off: 'not working', checking: 'being checked' };
 
 // Dates are calendar days, so read them in UTC to keep the local zone out of it.
 function utcDate(iso) {
@@ -405,6 +406,37 @@ function shortName(name) {
   return name.replace(/^Dr\.?\s+/, '');
 }
 
+// A doctor's column head: initial badge, name, specialization. A doctor off
+// all day gets a quiet badge.
+function doctorHead(doctor) {
+  const th = make('th', doctor.hours ? 'doc' : 'doc away');
+  th.scope = 'col';
+  th.title = doctor.specialization ? `${doctor.name}, ${doctor.specialization}` : doctor.name;
+  th.append(make('span', 'init', shortName(doctor.name).charAt(0).toUpperCase()), make('b', null, doctor.name));
+  if (doctor.specialization) th.append(make('span', 'spec', doctor.specialization));
+  return th;
+}
+
+// Times are labelled on the hour (bold) and half hour (small); the :15 and
+// :45 rows keep theirs for screen readers only.
+function timeHead(time) {
+  const minutes = time.slice(3);
+  const kind = minutes === '00' ? 't-hour' : minutes === '30' ? 't-half' : 't-quarter';
+  const th = make('th', `time ${kind}`);
+  th.scope = 'row';
+  if (kind === 't-quarter') th.append(make('span', 'vh', clockLabel(time)));
+  else th.textContent = clockLabel(time);
+  return th;
+}
+
+function slotCell(state) {
+  const td = make('td', `slot ${state}`);
+  if (state === 'taken') td.append(make('span', null, 'Taken'));
+  else if (state === 'new') td.append(useIcon('tick'), make('span', null, 'Booked now'));
+  else if (state === 'checking') td.append(useIcon('lookup'), make('span', 'vh', SLOT_WORDS.checking));
+  return td;
+}
+
 // marks: { focus, bookedNow } from the page state.
 export function renderSchedule(el, day, marks) {
   const rows = buildRows(day);
@@ -416,38 +448,47 @@ export function renderSchedule(el, day, marks) {
   const focusCell = focus ? focusInGrid(day, focus) : false;
 
   const table = make('table', 'slots');
+  const head = make('thead');
   const headRow = make('tr');
   headRow.append(make('th', null, ''));
   for (const doctor of day.doctors) {
-    const th = make('th');
-    th.scope = 'col';
-    th.title = doctor.specialization ? `${doctor.name}, ${doctor.specialization}` : doctor.name;
-    th.append(make('i', 'swatch'), shortName(doctor.name));
+    const th = doctorHead(doctor);
     if (focus && focus.doctor === doctor.name && !focusCell) th.classList.add('focus');
     headRow.append(th);
   }
-  table.append(make('thead'));
-  table.tHead.append(headRow);
+  head.append(headRow);
+  table.append(head);
 
   const body = make('tbody');
-  let checkingCell = null;
-  let newCell = null;
-  for (const time of rows) {
+  let checking = null;
+  let booked = null;
+  // Each not-working run is one cell spanning its rows, labelled at the top.
+  const spanLeft = day.doctors.map(() => 0);
+  rows.forEach((time, i) => {
     const tr = make('tr');
-    const th = make('th', 'time', time);
-    th.scope = 'row';
-    tr.append(th);
-    for (const doctor of day.doctors) {
+    tr.append(timeHead(time));
+    day.doctors.forEach((doctor, d) => {
+      if (spanLeft[d] > 0) {
+        spanLeft[d] -= 1;
+        return;
+      }
       const state = slotState(day, doctor.name, time, marks);
-      const td = make('td', `slot ${state}`);
-      if (state === 'new') td.textContent = 'booked now';
-      else if (state !== 'free') td.append(make('span', 'vh', SLOT_WORDS[state]));
-      if (state === 'checking') checkingCell = td;
-      else if (state === 'new') newCell = td;
+      const td = slotCell(state);
+      if (state === 'off') {
+        let run = 1;
+        while (i + run < rows.length && slotState(day, doctor.name, rows[i + run]) === 'off') run += 1;
+        td.rowSpan = run;
+        spanLeft[d] = run - 1;
+        const label = offLabel(day, doctor.name, time);
+        td.append(label ? make('span', 'off-label', label) : make('span', 'vh', SLOT_WORDS.off));
+      }
+      const at = { td, key: `${doctor.name}|${time}` };
+      if (state === 'checking') checking = at;
+      else if (state === 'new') booked = at;
       tr.append(td);
-    }
+    });
     body.append(tr);
-  }
+  });
   table.append(body);
   el.replaceChildren(table);
 
@@ -455,11 +496,11 @@ export function renderSchedule(el, day, marks) {
   // own scroller only, so the page itself never scrolls (on phones the grid
   // doesn't scroll at all). Only when the target changes, so a re-draw of the
   // same day doesn't pull the grid back after the visitor scrolled it.
-  const target = checkingCell || newCell;
-  const key = target ? `${day.date}|${checkingCell ? 'focus' : 'new'}|${target.cellIndex}|${target.parentNode.rowIndex}` : null;
+  const target = checking || booked;
+  const key = target ? `${day.date}|${checking ? 'focus' : 'new'}|${target.key}` : null;
   if (key !== lastScrollKey) {
     lastScrollKey = key;
-    if (target && el.scrollHeight > el.clientHeight) scrollCellIntoView(el, target);
+    if (target && el.scrollHeight > el.clientHeight) scrollCellIntoView(el, target.td);
   }
 }
 
