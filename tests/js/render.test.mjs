@@ -154,10 +154,14 @@ test('composer_view_by_page_and_draft', () => {
   assert.equal(waiting.mode, 'waiting');
   assert.equal(waiting.text, 'Start talking. Your words appear here.');
   assert.equal(waiting.hint, 'Sent when you pause');
-  const hearing = at('in_call', { utterance: 1, settled: 'Hi', tail: ' there' });
+  // The server's shape: settled and tail each without edge spaces.
+  const hearing = at('in_call', { utterance: 1, settled: 'Hi', tail: 'there' });
   assert.equal(hearing.mode, 'hearing');
   assert.equal(hearing.settled, 'Hi');
-  assert.equal(hearing.tail, ' there');
+  assert.equal(hearing.tail, 'there');
+  assert.equal(hearing.text, 'Hi there');
+  assert.equal(at('in_call', { utterance: 1, settled: '', tail: 'Hi' }).text, 'Hi');
+  assert.equal(at('in_call', { utterance: 1, settled: 'Hi', tail: '' }).text, 'Hi');
   const connecting = at('connecting');
   assert.equal(connecting.mode, 'idle');
   assert.equal(connecting.text, 'Connecting…');
@@ -169,26 +173,71 @@ test('composer_view_by_page_and_draft', () => {
   }
 });
 
-test('render_composer_uses_text_not_html', () => {
+// A stand-in for the typing box: strings passed to replaceChildren are text nodes.
+function fakeComposer() {
   const fakeNode = (tag) => ({ tag, className: '', textContent: '', children: [] });
   const doc = { createElement: fakeNode };
-  const draft = { children: [], replaceChildren(...kids) { this.children = kids; } };
+  const draft = {
+    children: [],
+    replaceChildren(...kids) { this.children = kids; },
+    get textContent() {
+      return this.children.map((n) => (typeof n === 'string' ? n : n.textContent)).join('');
+    },
+  };
   const hint = { textContent: '' };
   const el = {
     ownerDocument: doc,
     dataset: {},
     querySelector: (sel) => (sel === '.draft' ? draft : hint),
   };
+  return { el, draft, hint };
+}
+
+test('render_composer_uses_text_not_html', () => {
+  const { el, draft, hint } = fakeComposer();
   renderComposer(el, {
     ...initialState(),
     page: 'in_call',
-    draft: { utterance: 1, settled: '<b>x</b>', tail: ' y' },
+    draft: { utterance: 1, settled: '<b>x</b>', tail: 'y' },
   });
   assert.equal(el.dataset.state, 'hearing');
-  assert.deepEqual(draft.children.map((n) => n.className), ['settled', 'tail', 'caret']);
-  assert.equal(draft.children[0].textContent, '<b>x</b>');
-  assert.equal(draft.children[1].textContent, ' y');
+  const spans = draft.children.filter((n) => typeof n !== 'string');
+  assert.deepEqual(spans.map((n) => n.className), ['settled', 'tail', 'caret']);
+  assert.equal(spans[0].textContent, '<b>x</b>');
+  assert.equal(spans[1].textContent, 'y');
   assert.equal(hint.textContent, 'Sent when you pause');
+});
+
+test('render_composer_puts_a_space_between_settled_and_tail', () => {
+  const { el, draft } = fakeComposer();
+  const render = (settled, tail) => {
+    renderComposer(el, { ...initialState(), page: 'in_call', draft: { utterance: 1, settled, tail } });
+    return draft.textContent;
+  };
+  // The server sends both parts without edge spaces (agreement.py joins words with ' ').
+  assert.equal(render('Hi', 'there'), 'Hi there');
+  assert.equal(render('Great. Could you also text me a reminder', 'the day bef'),
+    'Great. Could you also text me a reminder the day bef');
+  // No stray space when either part is empty.
+  assert.equal(render('', 'Hi'), 'Hi');
+  assert.equal(render('Hi', ''), 'Hi');
+});
+
+test('render_composer_shows_plain_text_when_not_hearing', () => {
+  const { el, draft, hint } = fakeComposer();
+  renderComposer(el, { ...initialState(), page: 'idle' });
+  assert.equal(el.dataset.state, 'idle');
+  assert.deepEqual(draft.children, ['Start a call to talk to the receptionist.']);
+  assert.equal(hint.textContent, 'Your words appear here as you speak');
+
+  renderComposer(el, { ...initialState(), page: 'in_call', draft: null });
+  assert.equal(el.dataset.state, 'waiting');
+  assert.deepEqual(draft.children, ['Start talking. Your words appear here.']);
+  assert.equal(hint.textContent, 'Sent when you pause');
+
+  renderComposer(el, { ...initialState(), page: 'connecting' });
+  assert.equal(el.dataset.state, 'idle');
+  assert.deepEqual(draft.children, ['Connecting…']);
 });
 
 // ---------- Conversation markup, against a minimal stand-in for the DOM ----------

@@ -280,7 +280,9 @@ export function composerView(state) {
     const hint = 'Sent when you pause';
     if (state.draft) {
       const { settled, tail } = state.draft;
-      return { mode: 'hearing', text: settled + tail, settled, tail, hint };
+      // The server sends both parts without edge spaces.
+      const text = [settled, tail].filter(Boolean).join(' ');
+      return { mode: 'hearing', text, settled, tail, hint };
     }
     return {
       mode: 'waiting',
@@ -306,7 +308,10 @@ export function renderComposer(el, state) {
   el.dataset.state = view.mode;
   const draft = el.querySelector('.draft');
   if (view.mode === 'hearing') {
-    draft.replaceChildren(span('settled', view.settled), span('tail', view.tail), span('caret'));
+    // A space between the parts, as the server sends each without edge spaces.
+    const gap = view.settled && view.tail ? [' '] : [];
+    draft.replaceChildren(
+      span('settled', view.settled), ...gap, span('tail', view.tail), span('caret'));
   } else {
     draft.replaceChildren(view.text);
   }
