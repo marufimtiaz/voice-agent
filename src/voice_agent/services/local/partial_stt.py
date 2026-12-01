@@ -1,0 +1,147 @@
+"""The live transcript: Whisper passes over the caller's utterance so far.
+
+Each pass takes the latest snapshot from the VAD, runs behind the final transcript
+(see WhisperGate), and turns the hypothesis into settled words plus a tail with
+LocalAgreement. The page only displays these; the agent acts on the final alone."""
+import asyncio
+import time
+from typing import Any, Optional
+
+import numpy as np
+
+from voice_agent.config import settings
+from voice_agent.core.queue_manager import Snapshot, queues
+from voice_agent.services.base import BaseService
+from voice_agent.services.local.agreement import LocalAgreement
+from voice_agent.services.local.whisper_gate import WhisperGate
+
+
+def transcribe(model: Any, audio: np.ndarray) -> str:
+    """One Whisper pass, run in the executor. faster-whisper decodes lazily while
+    the segments are iterated, so the join belongs in here too."""
+    segments, _info = model.transcribe(audio, beam_size=1, language="en", vad_filter=False)
+    return " ".join(segment.text for segment in segments).strip()
+
+
+class PartialSTTService(BaseService):
+    # A pass slower than this turns partials off for the rest of the call: answer
+    # speed wins over the preview.
+    PARTIAL_MAX_RUN_SECONDS = 0.4
+    # Weight of the newest pass in the recent pass time.
+    PASS_TIME_ALPHA = 0.5
+    # How often to look again while waiting for the gate.
+    POLL_SECONDS = 0.01
+
+    def __init__(self, model: Any, gate: WhisperGate):
+        super().__init__(name="PartialSTT")
+        self.model = model
+        self.gate = gate
+        self.agreement = LocalAgreement()
+        self.recent_pass_seconds: Optional[float] = None
+        self.last_start = float("-inf")
+        self.warned_slow = False
+        # Per-call state, reset when a new call shows up.
+        self.call_id = queues.call_id
+        self.off = False              # a pass was too slow in this call
+        self.utterance: Optional[int] = None  # the utterance the agreement belongs to
+        self.ended_through = -1       # highest utterance number ended in this call
+
+    async def process(self):
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self._watch_utterance_ends())
+            tasks.create_task(self._transcribe_snapshots())
+
+    # --- Per-call state ------------------------------------------------------------
+
+    def _is_current(self, call_id: int) -> bool:
+        """Whether `call_id` is the call in progress; a new one resets the state."""
+        if call_id != queues.call_id:
+            return False
+        if call_id != self.call_id:
+            self.call_id = call_id
+            self.off = False
+            self.utterance = None
+            self.ended_through = -1
+            self.agreement.reset()
+        return True
+
+    def _wanted(self, snapshot: Snapshot) -> bool:
+        return (self._is_current(snapshot.call_id)
+                and not self.off
+                and snapshot.utterance > self.ended_through)
+
+    # --- Utterance ends -------------------------------------------------------------
+
+    async def _watch_utterance_ends(self):
+        while True:
+            end = await queues.utterance_ends.get()
+            queues.utterance_ends.task_done()
+            if not self._is_current(end.call_id):
+                continue
+            self.ended_through = max(self.ended_through, end.utterance)
+            if not end.final:
+                # No final transcript will follow: the page drops its live draft.
+                queues.emit({"event": "partial", "utterance": end.utterance, "done": True})
+
+    # --- Passes ---------------------------------------------------------------------
+
+    def _next_start(self) -> float:
+        gap = settings.PARTIAL_INTERVAL_SECONDS
+        if self.recent_pass_seconds is not None:
+            gap = max(gap, 2 * self.recent_pass_seconds)
+        return self.last_start + gap
+
+    def _may_start(self) -> bool:
+        return time.monotonic() >= self._next_start() and self.gate.partial_may_start()
+
+    async def _transcribe_snapshots(self):
+        while True:
+            snapshot = await queues.partial_audio.get()
+            # Wait for our turn, swapping in any newer snapshot that arrives meanwhile.
+            while self._wanted(snapshot) and not self._may_start():
+                wait = max(self._next_start() - time.monotonic(), self.POLL_SECONDS)
+                try:
+                    snapshot = await asyncio.wait_for(queues.partial_audio.get(), wait)
+                except TimeoutError:
+                    pass
+            if self._wanted(snapshot):
+                await self._run_pass(snapshot)
+
+    async def _run_pass(self, snapshot: Snapshot):
+        if snapshot.utterance != self.utterance:
+            self.agreement.reset()
+            self.utterance = snapshot.utterance
+
+        loop = asyncio.get_running_loop()
+        async with self.gate.partial():
+            self.last_start = time.monotonic()
+            hypothesis = await loop.run_in_executor(None, transcribe, self.model, snapshot.audio)
+            took = time.monotonic() - self.last_start
+
+        if self.recent_pass_seconds is None:
+            self.recent_pass_seconds = took
+        else:
+            a = self.PASS_TIME_ALPHA
+            self.recent_pass_seconds = a * took + (1 - a) * self.recent_pass_seconds
+
+        if not self._is_current(snapshot.call_id):
+            self.logger.debug("Dropping a partial from a call that has ended.")
+            return
+        if took > self.PARTIAL_MAX_RUN_SECONDS:
+            self.off = True
+            if not self.warned_slow:
+                self.warned_slow = True
+                self.logger.warning(
+                    f"A live-transcript pass took {took * 1000:.0f} ms; "
+                    "live transcript is off for the rest of the call.")
+            return
+        if snapshot.utterance <= self.ended_through:
+            return  # the final transcript takes over from here
+        if not hypothesis:
+            return
+
+        settled, tail = self.agreement.update(hypothesis)
+        # The words can hold the caller's name and phone number: debug log only.
+        self.logger.debug(f"Partial ({took * 1000:.0f} ms): {hypothesis!r}")
+        queues.emit({"event": "partial", "utterance": snapshot.utterance,
+                     "settled": settled, "tail": tail})

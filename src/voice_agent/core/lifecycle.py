@@ -1,4 +1,5 @@
 import asyncio
+import numpy as np
 from voice_agent.core.logger import get_logger
 from voice_agent.config import settings
 from voice_agent.core.queue_manager import queues
@@ -8,6 +9,8 @@ from voice_agent.core.seed import seed_doctors
 # Service Imports
 from voice_agent.services.vad import VADService
 from voice_agent.services.local.stt import STTService
+from voice_agent.services.local.partial_stt import PartialSTTService, transcribe
+from voice_agent.services.local.whisper_gate import WhisperGate
 from voice_agent.services.local.tts import TTSService
 
 # LLM Imports (Both Options)
@@ -39,7 +42,15 @@ class ServiceManager:
         
         # 1. Instantiate VAD & STT
         vad = VADService(queues.audio_input, queues.transcribe)
-        stt = STTService(queues.transcribe, queues.llm_input, ui_callback=stt_ui_callback)
+        # One Whisper model, shared by the final transcript and the live preview;
+        # the gate makes the final go first.
+        gate = WhisperGate()
+        stt = STTService(queues.transcribe, queues.llm_input, ui_callback=stt_ui_callback,
+                         gate=gate)
+        partial_stt = None
+        if settings.LIVE_TRANSCRIPT:
+            await self._warm_up(stt.model)
+            partial_stt = PartialSTTService(model=stt.model, gate=gate)
         
         # 2. Select LLM based on Config
         if settings.MODE == "LOCAL":
@@ -59,6 +70,17 @@ class ServiceManager:
             asyncio.create_task(self.llm.start(), name="LLM"),
             asyncio.create_task(tts.start(), name="TTS"),
         ]
+        if partial_stt:
+            self.tasks.append(asyncio.create_task(partial_stt.start(), name="PartialSTT"))
+
+    async def _warm_up(self, model):
+        """One throwaway pass over 1 s of silence, so the first real pass isn't a slow
+        cold (CUDA) start that turns the live transcript off for the first call."""
+        silence = np.zeros(settings.SAMPLE_RATE, dtype=np.float32)
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, transcribe, model, silence)
+        except Exception as e:
+            logger.warning(f"Whisper warm-up failed: {e}")
 
     def _make_stt_callback(self):
         """Create callback for STT results to UI."""
