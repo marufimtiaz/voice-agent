@@ -6,12 +6,15 @@ import numpy as np
 from typing import Any, Optional
 from voice_agent.services.base import BaseService
 from voice_agent.config import settings
-from voice_agent.core.queue_manager import AudioChunk, queues
+from voice_agent.core.queue_manager import AudioChunk, Snapshot, UtteranceEnd, queues
 
 class VADService(BaseService):
     # Speech over the agent must last this long to cut it off, so a cough or an
     # "mm-hm" doesn't.
     BARGE_IN_SECONDS = 0.25
+    # No live-transcript snapshots past this much utterance audio: re-transcribing
+    # it all every half second would cost too much.
+    PARTIAL_MAX_SECONDS = 25
 
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue, model: Any = None):
         super().__init__(name="VAD")
@@ -30,6 +33,9 @@ class VADService(BaseService):
         self.speech_windows = 0              # speech windows in the current segment
         self.started_over_agent = False      # segment began while the agent was talking
         self.over_agent_onset: Optional[float] = None  # monotonic time of the first speech heard over the agent
+        self.barged_in = False               # this segment has interrupted the agent
+        self.utterance = 0                   # number of the current/last utterance; never reset
+        self.samples_since_snapshot = 0      # utterance audio added since the last snapshot
         self.call_id = queues.call_id        # the call the state above belongs to
         
         if model is None:
@@ -70,6 +76,8 @@ class VADService(BaseService):
         self.speech_windows = 0
         self.started_over_agent = False
         self.over_agent_onset = None
+        self.barged_in = False
+        self.samples_since_snapshot = 0
         # Silero keeps context from earlier windows; it mustn't carry over either.
         if hasattr(self.model, "reset_states"):
             self.model.reset_states()
@@ -105,6 +113,7 @@ class VADService(BaseService):
                     self.current_silence_windows = 0
                     if not self.speech_buffer:
                         self.started_over_agent = queues.is_agent_speaking
+                        self.utterance += 1
                     self.speech_windows += 1
                     now = time.monotonic()
                     if queues.is_agent_speaking and self.over_agent_onset is None:
@@ -114,9 +123,12 @@ class VADService(BaseService):
                     if (self.over_agent_onset is not None and queues.is_agent_speaking
                             and self.speech_windows >= self.barge_in_windows):
                         self.logger.debug(f"⚡ Interrupt! (Prob: {speech_prob:.2f})")
+                        self.barged_in = True
                         await queues.interrupt(round((now - self.over_agent_onset) * 1000))
 
                     self.speech_buffer.append(window)
+                    self.samples_since_snapshot += len(window)
+                    self._maybe_snapshot()
                     
                 # --- SILENCE DETECTED ---
                 else:
@@ -124,10 +136,15 @@ class VADService(BaseService):
                     # (Ignores ambient noise before the user starts talking)
                     if len(self.speech_buffer) > 0:
                         self.current_silence_windows += 1
+                        if self.current_silence_windows == 1:
+                            # This pause may end the turn: no transcript pass may
+                            # start late into it and hold up the final.
+                            queues.partial_audio.clear()
                         
                         # We append the silence to the buffer too!
                         # This creates a natural "pause" in the recording sent to STT.
                         self.speech_buffer.append(window)
+                        self.samples_since_snapshot += len(window)
 
                         # CHECK: Have we been silent too long?
                         if self.current_silence_windows > self.max_silence_windows:
@@ -143,6 +160,7 @@ class VADService(BaseService):
                             # A quick "yes" overlapping the agent's last words still counts.
                             backchannel = (self.started_over_agent and queues.is_agent_speaking
                                            and self.speech_windows < self.barge_in_windows)
+                            final = False
                             if backchannel:
                                 self.logger.debug(f"Ignoring {duration:.2f}s of sound over the agent.")
                             elif duration > 0.2: # Min duration filter
@@ -150,9 +168,13 @@ class VADService(BaseService):
                                     data=final_speech,
                                     sample_rate=settings.SAMPLE_RATE,
                                     call_id=self.call_id,
+                                    utterance=self.utterance,
                                 ))
+                                final = True
                                 elapsed_ms = (time.perf_counter() - start_time) * 1000
                                 self.logger.debug(f"VAD Segment ({duration:.2f}s, {elapsed_ms:.1f} ms)")
+                            queues.utterance_ends.put_nowait(UtteranceEnd(
+                                call_id=self.call_id, utterance=self.utterance, final=final))
                             
                             # Reset
                             self.speech_buffer = []
@@ -160,5 +182,28 @@ class VADService(BaseService):
                             self.speech_windows = 0
                             self.started_over_agent = False
                             self.over_agent_onset = None
+                            self.barged_in = False
+                            self.samples_since_snapshot = 0
 
             self.input_queue.task_done()
+
+    def _maybe_snapshot(self) -> None:
+        """Offer the live transcript a copy of the utterance so far, every
+        PARTIAL_INTERVAL_SECONDS of new audio, once the utterance is a real turn."""
+        if not settings.LIVE_TRANSCRIPT:
+            return
+        if self.samples_since_snapshot < settings.PARTIAL_INTERVAL_SECONDS * settings.SAMPLE_RATE:
+            return
+        # Speech that began over the agent may be a backchannel ("mm-hm"): wait until
+        # it barges in, or until the agent has finished on its own.
+        if self.started_over_agent and queues.is_agent_speaking and not self.barged_in:
+            return
+        buffered = len(self.speech_buffer) * self.window_size
+        if buffered > self.PARTIAL_MAX_SECONDS * settings.SAMPLE_RATE:
+            return
+        queues.partial_audio.put(Snapshot(
+            audio=np.concatenate(self.speech_buffer),
+            call_id=self.call_id,
+            utterance=self.utterance,
+        ))
+        self.samples_since_snapshot = 0

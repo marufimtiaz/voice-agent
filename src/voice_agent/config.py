@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     # mic frames all the time, silence included, so a caller who pauses is safe.
     CALL_IDLE_TIMEOUT_SECONDS: float = 60.0
 
+    # Live transcript: show the caller's words in the typing box while they speak.
+    # The VAD offers a snapshot of the utterance every PARTIAL_INTERVAL_SECONDS of
+    # new audio; only the final whole-utterance transcript is ever acted on.
+    LIVE_TRANSCRIPT: bool = True
+    PARTIAL_INTERVAL_SECONDS: float = 0.5
+
     model_config = SettingsConfigDict(env_file=".env")
 
 settings = Settings()

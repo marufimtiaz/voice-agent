@@ -1,7 +1,7 @@
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import numpy as np
 
@@ -13,6 +13,67 @@ class AudioChunk:
     generation: int = 0
     # Caller speech only: the call it was heard in (see QueueManager.call_id).
     call_id: int = 0
+    # Caller speech only: the utterance it is (see VADService.utterance).
+    utterance: int = 0
+
+@dataclass
+class Snapshot:
+    """The caller's utterance so far, for the live transcript."""
+    audio: np.ndarray
+    call_id: int
+    utterance: int
+
+@dataclass
+class UtteranceEnd:
+    """An utterance has ended; `final` says whether it went on to be transcribed."""
+    call_id: int
+    utterance: int
+    final: bool
+
+class LatestOnly:
+    """A one-item slot: a put replaces whatever is still waiting.
+
+    Its asyncio primitive is made inside the running loop, on first use there,
+    so the slot is not tied to whichever loop existed when it was created."""
+
+    def __init__(self):
+        self._item: Any = None
+        self._has_item = False
+        self._ready: Optional[asyncio.Event] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _event(self) -> asyncio.Event:
+        loop = asyncio.get_running_loop()
+        if self._ready is None or self._loop is not loop:
+            self._ready = asyncio.Event()
+            self._loop = loop
+            if self._has_item:
+                self._ready.set()
+        return self._ready
+
+    def put(self, item: Any) -> None:
+        self._item = item
+        self._has_item = True
+        try:
+            self._event().set()
+        except RuntimeError:  # no running loop: get() sets the event when it runs
+            pass
+
+    async def get(self) -> Any:
+        while True:
+            ready = self._event()
+            await ready.wait()
+            if self._has_item:
+                item = self._item
+                self.clear()
+                return item
+            ready.clear()
+
+    def clear(self) -> None:
+        self._item = None
+        self._has_item = False
+        if self._ready is not None:
+            self._ready.clear()
 
 @dataclass
 class QueueManager:
@@ -33,6 +94,12 @@ class QueueManager:
 
     # 6. Events for the browser UI (transcripts, timings, ...), sent in order
     ui_events: asyncio.Queue = field(default_factory=asyncio.Queue)
+
+    # 7. Snapshots of the utterance in progress -> live transcript (latest only)
+    partial_audio: LatestOnly = field(default_factory=LatestOnly)
+
+    # 8. One UtteranceEnd per utterance the VAD finished -> live transcript
+    utterance_ends: asyncio.Queue = field(default_factory=asyncio.Queue)
 
     # Bumped every time the caller interrupts. Replies and audio started under an
     # older generation are stale and get dropped instead of spoken.
@@ -76,8 +143,10 @@ class QueueManager:
     def clear_all_queues(self):
         """Clear all queues to reset the pipeline."""
         for queue in [self.audio_input, self.transcribe, self.llm_input,
-                     self.tts_input, self.audio_output, self.ui_events]:
+                     self.tts_input, self.audio_output, self.ui_events,
+                     self.utterance_ends]:
             self._drain(queue)
+        self.partial_audio.clear()
 
     @staticmethod
     def _drain(queue: asyncio.Queue) -> None:

@@ -22,7 +22,7 @@ from sqlmodel import SQLModel  # noqa: E402
 
 from voice_agent.api.websocket import ConnectionManager  # noqa: E402
 from voice_agent.config import settings  # noqa: E402
-from voice_agent.core.queue_manager import AudioChunk, queues  # noqa: E402
+from voice_agent.core.queue_manager import AudioChunk, LatestOnly, queues  # noqa: E402
 
 from voice_agent.core.database import async_engine, init_db  # noqa: E402
 from voice_agent.core.seed import seed_doctors  # noqa: E402
@@ -74,6 +74,7 @@ def fresh_queues():
     for f in dataclasses.fields(queues):
         if f.type is asyncio.Queue:
             setattr(queues, f.name, asyncio.Queue())
+    queues.partial_audio = LatestOnly()
     queues.speaking_until = 0.0
     queues.on_interrupt = None
     yield
