@@ -277,7 +277,9 @@ Answer speed wins over the preview, every time.
   responsiveness and CPU.
 - **Connecting, error and resume states** (not in the mockups) follow the same
   language:
-  - connecting: the orb says "Connecting…" and the button is disabled
+  - connecting: the orb says "Connecting…" and the button reads End call, still
+    clickable. This keeps the behaviour from before the redesign, and it is the only
+    way to cancel a mic prompt nobody answers or a socket that never opens.
   - errors: the existing error copy as a note in the conversation with a raspberry
     outline, and the button back to Start call
   - "Tap to resume audio": a marigold pill button at the top of the call panel

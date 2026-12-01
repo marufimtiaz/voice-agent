@@ -499,8 +499,9 @@ Run: `uv run pytest -q tests/test_agreement.py`. Expected: 6 passed.
     clone it.
   - The error note is `.entry-error`, with a raspberry outline.
   - The resume button is a marigold pill at the top of the call panel.
-  - The connecting state shows "Connecting…" in the orb's state text, with the button
-    disabled.
+  - The connecting state shows "Connecting…" in the orb's state text. The button
+    reads End call and stays clickable, as before the redesign: it is the only way
+    to cancel a mic prompt nobody answers or a socket that never opens.
   - Add `prefers-reduced-motion` rules for the mic pulse and the caret.
 - [ ] **Step 4: Run** `node --test tests/js/` and `uv run pytest -q`. Expected: all
   pass.
