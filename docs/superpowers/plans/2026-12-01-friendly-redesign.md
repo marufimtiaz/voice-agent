@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Restyle the call page to the approved "Spruce & marigold" mockups, and add a
-live typing box backed by partial Whisper transcription that never delays the agent's
+live typing box backed by partial Whisper transcription that is built not to delay the agent's
 answer.
 
 **Architecture:**
@@ -26,8 +26,10 @@ behaviour reference stays `docs/superpowers/specs/2026-11-29-frontend-overhaul-d
 
 ## Global Constraints
 
-- The final transcript must start no later than without the feature. The end-to-end
-  check allows +50 ms (median).
+- The final transcript should start no later than without the feature; at most one
+  final per call can be delayed by a single slow pass, after which previews are off.
+  Measured on the GTX 1650 (4 runs of 5 lines): median 720–908 ms with previews on vs
+  979–1047 ms off. The end-to-end check allows +50 ms (median).
 - No preview pass starts while TTS is synthesizing (`queues.tts_synthesizing`): passes
   that overlapped synthesis spiked to 1.6–3 s and could hold Whisper when the final
   wanted it.
@@ -38,7 +40,8 @@ behaviour reference stays `docs/superpowers/specs/2026-11-29-frontend-overhaul-d
 - Partial and final transcript text is never logged above DEBUG.
 - Settings in `config.py`: `LIVE_TRANSCRIPT: bool = True` and
   `PARTIAL_INTERVAL_SECONDS: float = 0.5`. Constants:
-  `PARTIAL_HARD_LIMIT_SECONDS` = the VAD's end-of-turn silence (0.6 s): one pass that
+  `PARTIAL_HARD_LIMIT_SECONDS` = the VAD's real end-of-turn budget (`max_silence_windows`
+  x window duration = 18 x 0.032 s, about 0.576 s, derived from the VAD's values): one pass that
   long could have held Whisper when the final wanted it, so it turns partials off for
   the call at once. `PARTIAL_MAX_RUN_SECONDS = 0.55`: a slower pass counts as slow, and
   2 slow passes in the last 3 turn partials off for the call (the machine can't keep
@@ -340,7 +343,7 @@ Run: `uv run pytest -q tests/test_agreement.py`. Expected: 6 passed.
   - `the_slow_window_resets_per_call`: in a new call one slow pass emits nothing but
     keeps previews on with no second warning; a second slow pass turns them off with a
     second warning.
-  - `a_pass_at_the_hard_limit_turns_previews_off_at_once`: one 0.62 s pass is enough.
+  - `a_pass_at_the_hard_limit_turns_previews_off_at_once`: one 0.62 s pass is enough (the slow-pass tests raise the limit to 1.0 s so CI overhead can't trip it; a separate test asserts the limit equals `max_silence_windows` x window duration).
   - `no_pass_starts_while_tts_is_synthesizing`: with `queues.tts_synthesizing` set no
     pass starts; when it clears, one pass runs on the latest snapshot. (TTS side, in
     `tests/test_tts.py`: the count is up during synthesis and back down after, also

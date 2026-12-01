@@ -25,11 +25,13 @@ def transcribe(model: Any, audio: np.ndarray) -> str:
 
 
 class PartialSTTService(BaseService):
-    # The final transcript must never start later because of a preview pass. A pass
-    # only starts while the caller speaks (the VAD clears the waiting snapshot at the
+    # A preview pass should not make the final transcript start later. A pass only
+    # starts while the caller speaks (the VAD clears the waiting snapshot at the
     # first trailing-silence window, and a held snapshot is dropped too), and the
     # final waits out the end-of-turn silence. So a pass shorter than that silence
-    # has finished before the final wants Whisper. Three rules keep passes short:
+    # has finished before the final wants Whisper. At most one final per call can
+    # still be delayed, by a single slow pass (e.g. CPU contention that began
+    # mid-pass), after which previews are off. Three rules keep passes short:
     # - No pass starts while speech synthesis runs (queues.tts_synthesizing): it
     #   saturates the CPU, which is when passes spiked to 1.6-3 s.
     # - A pass that takes the whole silence (PARTIAL_HARD_LIMIT_SECONDS) or longer
@@ -39,7 +41,9 @@ class PartialSTTService(BaseService):
     #   when 2 of the last 3 passes were slow the machine is too slow to keep the
     #   margin, so previews turn off for the call. One slow pass alone does not.
     # Real calls on a GTX 1650 take about 380-450 ms per pass.
-    PARTIAL_HARD_LIMIT_SECONDS = VADService.SILENCE_THRESHOLD_SECONDS
+    # Derived from the VAD's real budget (max_silence_windows x window duration,
+    # about 0.576 s), not the 0.6 s setting.
+    PARTIAL_HARD_LIMIT_SECONDS = VADService.end_of_turn_budget_seconds()
     PARTIAL_MAX_RUN_SECONDS = 0.55
     # Weight of the newest pass in the recent pass time.
     PASS_TIME_ALPHA = 0.5

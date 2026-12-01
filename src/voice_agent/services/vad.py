@@ -56,14 +56,30 @@ class VADService(BaseService):
         self.threshold = 0.5
         
         # Window Calculation
-        self.window_size = 512 if settings.SAMPLE_RATE == 16000 else 256
-        
-        # Calculate how many silent windows equal 0.6 seconds
+        self.window_size = self.window_size_samples()
+
+        # How many silent windows equal 0.6 seconds
         # Window Duration = 512 / 16000 = 0.032s (32ms)
-        # Limit = 0.6 / 0.032 = ~19 windows
+        # Limit = int(0.6 / 0.032) = 18 windows
         window_duration = self.window_size / settings.SAMPLE_RATE
-        self.max_silence_windows = int(self.silence_threshold_seconds / window_duration)
+        self.max_silence_windows = self.max_silence_windows_for(self.silence_threshold_seconds)
         self.barge_in_windows = max(1, round(self.BARGE_IN_SECONDS / window_duration))
+
+    @staticmethod
+    def window_size_samples() -> int:
+        return 512 if settings.SAMPLE_RATE == 16000 else 256
+
+    @classmethod
+    def max_silence_windows_for(cls, silence_seconds: float) -> int:
+        return int(silence_seconds / (cls.window_size_samples() / settings.SAMPLE_RATE))
+
+    @classmethod
+    def end_of_turn_budget_seconds(cls) -> float:
+        """Real time between the first silent window (which clears the preview
+        snapshot slot) and the final being queued, after max_silence_windows
+        windows: 18 windows x 0.032 s = 0.576 s, a little under the 0.6 s setting."""
+        window_duration = cls.window_size_samples() / settings.SAMPLE_RATE
+        return cls.max_silence_windows_for(cls.SILENCE_THRESHOLD_SECONDS) * window_duration
 
     def reset(self) -> None:
         """Forget everything heard so far, for a new call.

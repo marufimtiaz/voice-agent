@@ -229,8 +229,14 @@ async def run_pass_and_wait(model: FakeWhisper, passes_before: int, seconds: flo
     await asyncio.sleep(0.75)
 
 
-# Over PARTIAL_MAX_RUN_SECONDS (0.55 s) but under the hard limit (0.6 s).
+# Over PARTIAL_MAX_RUN_SECONDS (0.55 s). Tests using it raise the hard limit
+# (see `wide_hard_limit`) so CI overhead cannot trip it.
 SLOW = 0.57
+
+
+@pytest.fixture
+def wide_hard_limit(monkeypatch):
+    monkeypatch.setattr(PartialSTTService, "PARTIAL_HARD_LIMIT_SECONDS", 1.0)
 
 
 def warnings_logged(caplog) -> list:
@@ -238,7 +244,7 @@ def warnings_logged(caplog) -> list:
             if r.name == "PartialSTT" and r.levelno == logging.WARNING]
 
 
-async def test_a_single_slow_pass_keeps_previews_on(run_partials, caplog):
+async def test_a_single_slow_pass_keeps_previews_on(run_partials, caplog, wide_hard_limit):
     # One spike (say, TTS synthesis hogging the CPU) must not end previews.
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("one", "slow", "one two", "one two three")
@@ -254,7 +260,7 @@ async def test_a_single_slow_pass_keeps_previews_on(run_partials, caplog):
     assert warnings_logged(caplog) == []
 
 
-async def test_two_slow_passes_in_three_turn_previews_off(run_partials, caplog):
+async def test_two_slow_passes_in_three_turn_previews_off(run_partials, caplog, wide_hard_limit):
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("one", "slow", "slow too", "later", "again")
     model.delays = [0.0, SLOW, SLOW, 0.0, 0.0]
@@ -296,7 +302,7 @@ async def test_slow_fast_slow_turns_previews_off(run_partials, caplog):
     assert len(warnings_logged(caplog)) == 1
 
 
-async def test_the_slow_window_resets_per_call(run_partials, caplog):
+async def test_the_slow_window_resets_per_call(run_partials, caplog, wide_hard_limit):
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("a", "b", "c", "d")
     model.delays = [SLOW, SLOW, SLOW, SLOW]
@@ -326,7 +332,7 @@ async def test_a_pass_at_the_hard_limit_turns_previews_off_at_once(run_partials,
     # final wanted it; one is enough.
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("one", "slow", "later", "again")
-    model.delays = [0.0, 0.62, 0.0, 0.0]  # just over the 0.6 s hard limit
+    model.delays = [0.0, 0.62, 0.0, 0.0]  # over the ~0.576 s hard limit
     run_partials(model)
 
     for n, seconds in enumerate((1.0, 1.5)):
@@ -341,9 +347,13 @@ async def test_a_pass_at_the_hard_limit_turns_previews_off_at_once(run_partials,
     assert len(warnings_logged(caplog)) == 1
 
 
-def test_the_hard_limit_is_the_end_of_turn_silence():
+def test_the_hard_limit_is_the_vads_real_end_of_turn_budget():
+    from voice_agent.config import settings
     from voice_agent.services.vad import VADService
-    assert PartialSTTService.PARTIAL_HARD_LIMIT_SECONDS == VADService.SILENCE_THRESHOLD_SECONDS
+    window = VADService.window_size_samples() / settings.SAMPLE_RATE
+    windows = VADService.max_silence_windows_for(VADService.SILENCE_THRESHOLD_SECONDS)
+    assert PartialSTTService.PARTIAL_HARD_LIMIT_SECONDS == pytest.approx(windows * window)
+    assert PartialSTTService.PARTIAL_HARD_LIMIT_SECONDS <= VADService.SILENCE_THRESHOLD_SECONDS
     assert PartialSTTService.PARTIAL_MAX_RUN_SECONDS < PartialSTTService.PARTIAL_HARD_LIMIT_SECONDS
 
 

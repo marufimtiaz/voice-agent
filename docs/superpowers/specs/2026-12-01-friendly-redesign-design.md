@@ -38,8 +38,10 @@ that they're being heard.
 
 ## Anti-goals (failure even if it "works")
 
-- The typing box makes the agent answer later. The final transcript must start no
-  later than it does without the feature.
+- The typing box makes the agent answer later in normal operation. The final
+  transcript should start no later than it does without the feature; at most one
+  final per call can be delayed by a single slow pass (see Speed), after which
+  previews are off.
 - The live text visibly rewrites itself ("flicker"). Settled words must never change or
   disappear while the caller is still speaking.
 - A previous caller's words, or a phantom utterance, show up in the box. The
@@ -163,12 +165,22 @@ final bubble is announced by the conversation log, as today.
 **Speed on the reference machine.** Measured on the owner's machine (GTX 1650, CUDA,
 `base.en`, int8): a back-to-back loop of passes took 150–190 ms for 1–5 s of speech,
 but that overstated real calls. In a real call, passes (and even final transcripts)
-take about 380–450 ms on this GPU. That is under the 0.6 s end-of-turn silence. A
-preview pass can only start while the caller is speaking (the VAD clears the waiting
-snapshot at the first trailing-silence window and the service drops a held snapshot),
-and the final waits out that silence, so a pass shorter than the silence has finished
-before the final wants Whisper. The final then never starts later because of a preview.
-Three rules keep passes that short (next paragraph); the slow-pass margin is 0.55 s.
+take about 380–450 ms on this GPU. That is under the end-of-turn silence (the VAD
+queues the final after 18 windows of 0.032 s, about 0.576 s). A preview pass can only
+start while the caller is speaking (the VAD clears the waiting snapshot at the first
+trailing-silence window and the service drops a held snapshot), and the final waits out
+that silence, so a pass shorter than the silence has finished before the final wants
+Whisper. Three rules keep passes that short (next paragraph); the slow-pass margin is
+0.55 s.
+
+What the code guarantees: a preview pass never starts during speech synthesis or while
+a final is pending; any pass at or above the time budget turns previews off for the
+call at once; 2 of the last 3 passes over 0.55 s turn them off. So at most one final
+per call can be delayed by a single slow pass (for example CPU contention that began
+mid-pass), after which previews are off. Measured on the owner's GTX 1650, one server
+at a time, 4 runs of 5 lines: with previews on, end of speech to final transcript had a
+median of 720–908 ms, against 979–1047 ms with them off (the preview passes keep the
+GPU warm).
 
 The same run shows why agreement matters. A 3 s cut read "...Dr. Smith next month";
 the 4 s cut corrected it to "next Monday".
@@ -183,9 +195,10 @@ tracks how long its passes take.
   that overlapped it took 1.6–3 s, long enough to still hold Whisper when the final
   wanted it. It waits instead, and the latest snapshot still wins. Finals are not
   affected.
-- A pass that takes 0.6 s or more (the end-of-turn silence, read from the VAD) could
-  have held Whisper when the final wanted it, so it turns partials off for the rest of
-  the call at once. At most one such pass can happen per call.
+- A pass that takes the VAD's end-of-turn budget or more (`max_silence_windows` x
+  window duration = 18 x 0.032 s, about 0.576 s, computed from the VAD's own values)
+  could have held Whisper when the final wanted it, so it turns partials off for the
+  rest of the call at once. At most one such pass can happen per call.
 - A pass longer than 0.55 s is slow, and its result is not shown (it is likely stale).
   One slow pass is tolerated, since a single spike can come from CPU contention. If 2
   of the last 3 passes were slow, the machine is too slow to keep the margin under the
@@ -193,7 +206,8 @@ tracks how long its passes take.
 - Turning partials off logs a warning once per call. The box then shows only its idle
   text, and the final bubble still appears. The next call starts with partials on.
 
-Answer speed wins over the preview, every time.
+Answer speed wins over the preview: previews turn themselves off rather than risk
+more than one delayed final per call.
 
 **Server pieces:**
 
