@@ -229,6 +229,10 @@ async def run_pass_and_wait(model: FakeWhisper, passes_before: int, seconds: flo
     await asyncio.sleep(0.75)
 
 
+# Over PARTIAL_MAX_RUN_SECONDS (0.55 s) but under the hard limit (0.6 s).
+SLOW = 0.57
+
+
 def warnings_logged(caplog) -> list:
     return [r for r in caplog.records
             if r.name == "PartialSTT" and r.levelno == logging.WARNING]
@@ -238,7 +242,7 @@ async def test_a_single_slow_pass_keeps_previews_on(run_partials, caplog):
     # One spike (say, TTS synthesis hogging the CPU) must not end previews.
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("one", "slow", "one two", "one two three")
-    model.delays = [0.0, 0.6, 0.0, 0.0]
+    model.delays = [0.0, SLOW, 0.0, 0.0]
     run_partials(model)
 
     for n, seconds in enumerate((1.0, 1.5, 2.0, 2.5)):
@@ -253,7 +257,7 @@ async def test_a_single_slow_pass_keeps_previews_on(run_partials, caplog):
 async def test_two_slow_passes_in_three_turn_previews_off(run_partials, caplog):
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("one", "slow", "slow too", "later", "again")
-    model.delays = [0.0, 0.6, 0.6, 0.0, 0.0]
+    model.delays = [0.0, SLOW, SLOW, 0.0, 0.0]
     run_partials(model)
 
     for n, seconds in enumerate((1.0, 1.5, 2.0)):
@@ -273,6 +277,94 @@ async def test_two_slow_passes_in_three_turn_previews_off(run_partials, caplog):
     assert event["utterance"] == 5 and event["event"] == "partial"
 
 
+async def test_slow_fast_slow_turns_previews_off(run_partials, caplog):
+    # The window is the last 3 passes, not 2 in a row: a fast pass between two slow
+    # ones does not save previews.
+    caplog.set_level(logging.DEBUG)
+    model = FakeWhisper("slow", "one two", "slow too", "later")
+    model.delays = [SLOW, 0.0, SLOW, 0.0]
+    run_partials(model)
+
+    for n, seconds in enumerate((1.0, 1.5, 2.0)):
+        await run_pass_and_wait(model, n, seconds)
+    assert len(ui_events()) == 1  # only the fast pass
+    queues.partial_audio.put(snapshot(seconds=2.5))
+    await asyncio.sleep(0.3)
+
+    assert ui_events() == []
+    assert len(model.passes) == 3
+    assert len(warnings_logged(caplog)) == 1
+
+
+async def test_the_slow_window_resets_per_call(run_partials, caplog):
+    caplog.set_level(logging.DEBUG)
+    model = FakeWhisper("a", "b", "c", "d")
+    model.delays = [SLOW, SLOW, SLOW, SLOW]
+    service = run_partials(model)
+
+    for n, seconds in enumerate((1.0, 1.5)):
+        await run_pass_and_wait(model, n, seconds)
+    assert service.off
+    assert len(warnings_logged(caplog)) == 1
+
+    queues.call_id += 1  # the next call starts with an empty window
+    queues.partial_audio.put(snapshot(utterance=5))
+    await run_pass_and_wait(model, 2, 1.0)
+    assert len(model.passes) == 3
+    assert ui_events() == []          # the slow pass is not shown
+    assert not service.off            # one slow pass in this call: still on
+    assert len(warnings_logged(caplog)) == 1
+
+    await run_pass_and_wait(model, 3, 1.5)
+    assert len(model.passes) == 4
+    assert service.off                # a second slow pass in this call: off
+    assert len(warnings_logged(caplog)) == 2
+
+
+async def test_a_pass_at_the_hard_limit_turns_previews_off_at_once(run_partials, caplog):
+    # A pass as long as the end-of-turn silence could have held the gate when the
+    # final wanted it; one is enough.
+    caplog.set_level(logging.DEBUG)
+    model = FakeWhisper("one", "slow", "later", "again")
+    model.delays = [0.0, 0.62, 0.0, 0.0]  # just over the 0.6 s hard limit
+    run_partials(model)
+
+    for n, seconds in enumerate((1.0, 1.5)):
+        await run_pass_and_wait(model, n, seconds)
+    assert len(ui_events()) == 1  # only the first, fast pass
+    for seconds in (2.0, 2.5):
+        queues.partial_audio.put(snapshot(seconds=seconds))
+        await asyncio.sleep(0.3)
+
+    assert ui_events() == []
+    assert len(model.passes) == 2
+    assert len(warnings_logged(caplog)) == 1
+
+
+def test_the_hard_limit_is_the_end_of_turn_silence():
+    from voice_agent.services.vad import VADService
+    assert PartialSTTService.PARTIAL_HARD_LIMIT_SECONDS == VADService.SILENCE_THRESHOLD_SECONDS
+    assert PartialSTTService.PARTIAL_MAX_RUN_SECONDS < PartialSTTService.PARTIAL_HARD_LIMIT_SECONDS
+
+
+async def test_no_pass_starts_while_tts_is_synthesizing(run_partials, monkeypatch):
+    # Synthesis saturates the CPU, so a pass started now could run long and hold
+    # the gate when the final needs it. Wait; the latest snapshot still wins.
+    monkeypatch.setattr(queues, "tts_synthesizing", 1)
+    model = FakeWhisper("one two")
+    run_partials(model)
+
+    queues.partial_audio.put(snapshot(seconds=1.0))
+    await asyncio.sleep(0.15)
+    queues.partial_audio.put(snapshot(seconds=1.5))
+    await asyncio.sleep(0.15)
+    assert model.passes == []
+
+    queues.tts_synthesizing = 0
+    assert (await next_event())["tail"] == "one two"
+    assert [len(audio) / RATE for audio in model.passes] == [1.5]
+
+
 async def test_pass_under_the_limit_keeps_partials_on(run_partials, caplog):
     caplog.set_level(logging.DEBUG)
     model = FakeWhisper("one", "one two", "one two three", seconds=0.45)
@@ -283,9 +375,7 @@ async def test_pass_under_the_limit_keeps_partials_on(run_partials, caplog):
     assert first["event"] == "partial"
     queues.partial_audio.put(snapshot(seconds=2.0))
     await next_event()
-    warnings = [r for r in caplog.records
-                if r.name == "PartialSTT" and r.levelno == logging.WARNING]
-    assert warnings == []
+    assert warnings_logged(caplog) == []
 
 
 async def test_gap_between_passes_is_at_least_twice_the_recent_pass_time(run_partials, monkeypatch):

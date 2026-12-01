@@ -28,15 +28,22 @@ behaviour reference stays `docs/superpowers/specs/2026-11-29-frontend-overhaul-d
 
 - The final transcript must start no later than without the feature. The end-to-end
   check allows +50 ms (median).
+- No preview pass starts while TTS is synthesizing (`queues.tts_synthesizing`): passes
+  that overlapped synthesis spiked to 1.6–3 s and could hold Whisper when the final
+  wanted it.
 - Settled text only grows within an utterance and is never withdrawn.
 - The agent acts only on the final whole-utterance transcript. Partials are display
   only.
 - Partials respect call isolation: anything tagged with an older `call_id` is dropped.
 - Partial and final transcript text is never logged above DEBUG.
 - Settings in `config.py`: `LIVE_TRANSCRIPT: bool = True` and
-  `PARTIAL_INTERVAL_SECONDS: float = 0.5`. Constants: `PARTIAL_MAX_RUN_SECONDS = 0.55`
-  (a slower pass counts as slow; 2 of the last 3 slow passes turn partials off for the call), and `PARTIAL_MAX_SECONDS = 25`
-  (no partials past 25 s of utterance).
+  `PARTIAL_INTERVAL_SECONDS: float = 0.5`. Constants:
+  `PARTIAL_HARD_LIMIT_SECONDS` = the VAD's end-of-turn silence (0.6 s): one pass that
+  long could have held Whisper when the final wanted it, so it turns partials off for
+  the call at once. `PARTIAL_MAX_RUN_SECONDS = 0.55`: a slower pass counts as slow, and
+  2 slow passes in the last 3 turn partials off for the call (the machine can't keep
+  the margin under the silence). A warning is logged once per call.
+  `PARTIAL_MAX_SECONDS = 25` (no partials past 25 s of utterance).
 - **Server events:**
   - `{"event": "partial", "utterance": n, "settled": str, "tail": str}`
   - `{"event": "partial", "utterance": n, "done": true}`
@@ -321,12 +328,23 @@ Run: `uv run pytest -q tests/test_agreement.py`. Expected: 6 passed.
   - `result_finished_after_the_next_call_connected_is_dropped`: `call_id` changes while
     a pass runs, and its result is not emitted (mirrors
     `tests/test_call_isolation.py::test_transcript_finished_after_the_next_call_connected_is_dropped`).
-  - `a_single_slow_pass_keeps_previews_on`: one 0.6 s pass among fast ones is not
-    emitted, but later passes still emit and no warning is logged.
-  - `two_slow_passes_in_three_turn_previews_off`: after two 0.6 s passes in three,
+  - `a_single_slow_pass_keeps_previews_on`: one 0.57 s pass (slow, under the hard
+    limit) among fast ones is not emitted, but later passes still emit and no warning
+    is logged.
+  - `two_slow_passes_in_three_turn_previews_off`: after two 0.57 s passes in three,
     nothing more is emitted for that call and one warning is logged. A new `call_id`
     turns partials back on. A companion test shows a 0.45 s pass does not turn
     previews off.
+  - `slow_fast_slow_turns_previews_off`: the window is the last 3 passes, not 2 in a
+    row.
+  - `the_slow_window_resets_per_call`: in a new call one slow pass emits nothing but
+    keeps previews on with no second warning; a second slow pass turns them off with a
+    second warning.
+  - `a_pass_at_the_hard_limit_turns_previews_off_at_once`: one 0.62 s pass is enough.
+  - `no_pass_starts_while_tts_is_synthesizing`: with `queues.tts_synthesizing` set no
+    pass starts; when it clears, one pass runs on the latest snapshot. (TTS side, in
+    `tests/test_tts.py`: the count is up during synthesis and back down after, also
+    when synthesis raises.)
   - `gap_between_passes_is_at_least_twice_the_recent_pass_time`: with
     `PARTIAL_INTERVAL_SECONDS` monkeypatched to 0.1 and 0.3 s passes, starts are at least
     0.6 s apart.
@@ -342,6 +360,9 @@ Run: `uv run pytest -q tests/test_agreement.py`. Expected: 6 passed.
   - After the pass, drop the result if `snapshot.call_id != queues.call_id` or the
     utterance has ended.
   - The recent pass time is an exponential moving average (α 0.5).
+  - A pass may start only when the gap is over, the gate allows it and
+    `queues.tts_synthesizing` is 0 (`TTSService` raises it around its executor call,
+    lowering it in `finally`).
   - Do not emit when the hypothesis is empty.
   - Log hypotheses at DEBUG only.
 - [ ] **Step 4: Run** `uv run pytest -q`. Expected: all pass.

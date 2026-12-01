@@ -54,13 +54,14 @@ class TTSService(BaseService):
             # If the caller interrupts while this is synthesising, the audio is stale.
             generation = queues.generation
                 
-            # Run generation in thread
+            # Run generation in thread. While it runs the live transcript holds off
+            # (it would compete for the CPU and could delay the final transcript).
             start_time = time.perf_counter()
-            audio, sample_rate = await loop.run_in_executor(
-                None, 
-                self._generate, 
-                text
-            )
+            queues.tts_synthesizing += 1
+            try:
+                audio, sample_rate = await loop.run_in_executor(None, self._generate, text)
+            finally:
+                queues.tts_synthesizing -= 1
             duration_ms = (time.perf_counter() - start_time) * 1000
             
             if audio is not None:

@@ -14,6 +14,7 @@ from voice_agent.core.queue_manager import Snapshot, queues
 from voice_agent.services.base import BaseService
 from voice_agent.services.local.agreement import LocalAgreement
 from voice_agent.services.local.whisper_gate import WhisperGate
+from voice_agent.services.vad import VADService
 
 
 def transcribe(model: Any, audio: np.ndarray) -> str:
@@ -24,22 +25,28 @@ def transcribe(model: Any, audio: np.ndarray) -> str:
 
 
 class PartialSTTService(BaseService):
-    # A pass slower than this counts as slow. Previews turn off for the rest of the
-    # call when 2 of the last 3 passes were slow: a single spike (CPU contention, for
-    # example while TTS synthesis runs) should not end them, but a machine that is
-    # consistently slow still turns them off, so answer speed wins over the preview. A preview pass can only start while the caller is
-    # speaking (the VAD clears the waiting snapshot at the first trailing-silence
-    # window, and the service drops a held snapshot), and the final waits for the
-    # 0.6 s end-of-turn silence. So any pass shorter than that silence finishes before
-    # the final starts, and 0.55 s leaves a margin. Real calls on a GTX 1650 take
-    # about 380-450 ms per pass.
+    # The final transcript must never start later because of a preview pass. A pass
+    # only starts while the caller speaks (the VAD clears the waiting snapshot at the
+    # first trailing-silence window, and a held snapshot is dropped too), and the
+    # final waits out the end-of-turn silence. So a pass shorter than that silence
+    # has finished before the final wants Whisper. Three rules keep passes short:
+    # - No pass starts while speech synthesis runs (queues.tts_synthesizing): it
+    #   saturates the CPU, which is when passes spiked to 1.6-3 s.
+    # - A pass that takes the whole silence (PARTIAL_HARD_LIMIT_SECONDS) or longer
+    #   could have held the gate when the final wanted it: previews turn off for the
+    #   rest of the call at once.
+    # - A pass over PARTIAL_MAX_RUN_SECONDS (a margin under that) counts as slow;
+    #   when 2 of the last 3 passes were slow the machine is too slow to keep the
+    #   margin, so previews turn off for the call. One slow pass alone does not.
+    # Real calls on a GTX 1650 take about 380-450 ms per pass.
+    PARTIAL_HARD_LIMIT_SECONDS = VADService.SILENCE_THRESHOLD_SECONDS
     PARTIAL_MAX_RUN_SECONDS = 0.55
     # Weight of the newest pass in the recent pass time.
     PASS_TIME_ALPHA = 0.5
     # How many recent passes are looked at, and how many of them must be slow.
     SLOW_WINDOW = 3
     SLOW_LIMIT = 2
-    # How often to look again while waiting for the gate.
+    # How often to look again while waiting for the gate or for synthesis to end.
     POLL_SECONDS = 0.01
 
     def __init__(self, model: Any, gate: WhisperGate):
@@ -51,7 +58,7 @@ class PartialSTTService(BaseService):
         self.last_start = float("-inf")
         # Per-call state, reset when a new call shows up.
         self.call_id = queues.call_id
-        self.off = False              # too many recent passes were slow in this call
+        self.off = False              # previews are off for the rest of this call
         self.recent_slow: list[bool] = []  # whether each of the last passes was slow
         self.utterance: Optional[int] = None  # the utterance the agreement belongs to
         self.ended_through = -1       # highest utterance number ended in this call
@@ -103,7 +110,9 @@ class PartialSTTService(BaseService):
         return self.last_start + gap
 
     def _may_start(self) -> bool:
-        return time.monotonic() >= self._next_start() and self.gate.partial_may_start()
+        return (time.monotonic() >= self._next_start()
+                and not queues.tts_synthesizing
+                and self.gate.partial_may_start())
 
     @staticmethod
     def _still_held(cleared: int) -> bool:
@@ -154,7 +163,8 @@ class PartialSTTService(BaseService):
         if took > self.PARTIAL_MAX_RUN_SECONDS:
             # Probably stale by now, so not shown.
             self.recent_slow = (self.recent_slow + [True])[-self.SLOW_WINDOW:]
-            if sum(self.recent_slow) >= self.SLOW_LIMIT:
+            if (took >= self.PARTIAL_HARD_LIMIT_SECONDS
+                    or sum(self.recent_slow) >= self.SLOW_LIMIT):
                 self.off = True
                 self.logger.warning(
                     f"Live-transcript passes are slow (latest {took * 1000:.0f} ms); "

@@ -163,24 +163,35 @@ final bubble is announced by the conversation log, as today.
 **Speed on the reference machine.** Measured on the owner's machine (GTX 1650, CUDA,
 `base.en`, int8): a back-to-back loop of passes took 150–190 ms for 1–5 s of speech,
 but that overstated real calls. In a real call, passes (and even final transcripts)
-take about 380–450 ms on this GPU. That is still under the 0.6 s end-of-turn silence,
-and a preview pass can only start while the caller is speaking (the VAD clears the
-waiting snapshot at the first trailing-silence window and the service drops a held
-snapshot), so any pass shorter than the silence finishes before the final starts.
-The limit is therefore 0.55 s.
+take about 380–450 ms on this GPU. That is under the 0.6 s end-of-turn silence. A
+preview pass can only start while the caller is speaking (the VAD clears the waiting
+snapshot at the first trailing-silence window and the service drops a held snapshot),
+and the final waits out that silence, so a pass shorter than the silence has finished
+before the final wants Whisper. The final then never starts later because of a preview.
+Three rules keep passes that short (next paragraph); the slow-pass margin is 0.55 s.
 
 The same run shows why agreement matters. A 3 s cut read "...Dr. Smith next month";
 the 4 s cut corrected it to "next Monday".
 
-**Slower machines** (for example CPU only, where a pass can take as long as a final):
-the partial transcriber tracks how long its passes take.
+**Slower machines, and CPU contention** (for example CPU only, where a pass can take as
+long as a final, or while speech synthesis saturates the CPU): the partial transcriber
+tracks how long its passes take.
 - It waits at least twice the recent pass time between passes, and never less than
   `PARTIAL_INTERVAL_SECONDS`.
+- It starts no pass while the agent's speech is being synthesized (TTS raises a
+  "synthesizing" count around each synthesis). Synthesis saturates the CPU, and passes
+  that overlapped it took 1.6–3 s, long enough to still hold Whisper when the final
+  wanted it. It waits instead, and the latest snapshot still wins. Finals are not
+  affected.
+- A pass that takes 0.6 s or more (the end-of-turn silence, read from the VAD) could
+  have held Whisper when the final wanted it, so it turns partials off for the rest of
+  the call at once. At most one such pass can happen per call.
 - A pass longer than 0.55 s is slow, and its result is not shown (it is likely stale).
-  One slow pass is tolerated, since a single spike can come from CPU contention (for
-  example TTS synthesis). If 2 of the last 3 passes were slow, it stops partials for
-  the rest of the call and logs a warning once per call. The box then shows only its idle text, and the final bubble
-  still appears.
+  One slow pass is tolerated, since a single spike can come from CPU contention. If 2
+  of the last 3 passes were slow, the machine is too slow to keep the margin under the
+  silence, so it stops partials for the rest of the call.
+- Turning partials off logs a warning once per call. The box then shows only its idle
+  text, and the final bubble still appears. The next call starts with partials on.
 
 Answer speed wins over the preview, every time.
 

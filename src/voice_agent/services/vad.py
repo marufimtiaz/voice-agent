@@ -15,6 +15,9 @@ class VADService(BaseService):
     # No live-transcript snapshots past this much utterance audio: re-transcribing
     # it all every half second would cost too much.
     PARTIAL_MAX_SECONDS = 25
+    # How long to wait before deciding the user is finished: 0.6 s is a good balance
+    # for conversational pacing. The live transcript's hard limit on a pass is this.
+    SILENCE_THRESHOLD_SECONDS = 0.6
 
     def __init__(self, input_queue: asyncio.Queue, output_queue: asyncio.Queue, model: Any = None):
         super().__init__(name="VAD")
@@ -25,10 +28,8 @@ class VADService(BaseService):
         self.speech_buffer = []      
         self.raw_buffer = np.array([], dtype=np.float32) 
         
-        # --- NEW: Silence Logic ---
-        # How long to wait before deciding the user is finished?
-        # 0.6s is a good balance for conversational pacing.
-        self.silence_threshold_seconds = 0.6
+        # --- Silence Logic ---
+        self.silence_threshold_seconds = self.SILENCE_THRESHOLD_SECONDS
         self.current_silence_windows = 0
         self.speech_windows = 0              # speech windows in the current segment
         self.started_over_agent = False      # segment began while the agent was talking

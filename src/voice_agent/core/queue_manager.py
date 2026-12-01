@@ -119,6 +119,10 @@ class QueueManager:
     # interrupted one.
     call_id: int = 0
 
+    # Speech syntheses running right now. Synthesis saturates the CPU, so the live
+    # transcript starts no pass while this is above zero.
+    tts_synthesizing: int = 0
+
     # time.monotonic() at which the audio already sent to the caller finishes playing.
     speaking_until: float = 0.0
 
