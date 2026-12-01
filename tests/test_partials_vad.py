@@ -250,3 +250,15 @@ async def test_clear_all_queues_clears_partials_and_utterance_ends():
 
     assert await waiting(queues.partial_audio) is None
     assert queues.utterance_ends.empty()
+
+
+async def test_latest_only_counts_clears_but_not_gets():
+    slot = LatestOnly()
+    before = slot.cleared
+
+    slot.put(1)
+    await slot.get()
+    assert slot.cleared == before  # taking the item is not a clear
+
+    slot.clear()
+    assert slot.cleared == before + 1

@@ -259,6 +259,44 @@ async def test_gap_between_passes_is_at_least_twice_the_recent_pass_time(run_par
     assert min(gaps) >= 0.6
 
 
+async def test_a_clear_drops_a_snapshot_held_behind_the_gap(run_partials, monkeypatch):
+    # Trailing silence clears the slot; a snapshot the service already took and is
+    # holding until the gap is over must not start a pass in that silence either.
+    monkeypatch.setattr(settings, "PARTIAL_INTERVAL_SECONDS", 0.3)
+    model = FakeWhisper("one", "one two", "one two three")
+    run_partials(model)
+
+    queues.partial_audio.put(snapshot(seconds=1.0))
+    await next_event()
+    queues.partial_audio.put(snapshot(seconds=1.5))  # held: the gap is not over
+    await asyncio.sleep(0.05)
+    assert len(model.passes) == 1
+
+    queues.partial_audio.clear()  # the caller has gone quiet
+    await asyncio.sleep(0.4)  # well past the gap
+
+    assert len(model.passes) == 1
+    assert ui_events() == []
+
+    queues.partial_audio.put(snapshot(utterance=2))  # the caller speaks again
+    assert (await next_event())["utterance"] == 2
+
+
+async def test_a_clear_while_waiting_for_the_final_drops_the_snapshot(run_partials):
+    model = FakeWhisper("hello there")
+    gate = WhisperGate()
+    run_partials(model, gate)
+
+    async with gate.final():
+        queues.partial_audio.put(snapshot())
+        await asyncio.sleep(0.05)
+        queues.partial_audio.clear()
+        await asyncio.sleep(0.05)
+
+    await asyncio.sleep(0.15)
+    assert model.passes == []
+
+
 async def test_utterance_end_without_final_emits_done(run_partials):
     run_partials(FakeWhisper())
 

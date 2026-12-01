@@ -34,11 +34,15 @@ class LatestOnly:
     """A one-item slot: a put replaces whatever is still waiting.
 
     Its asyncio primitive is made inside the running loop, on first use there,
-    so the slot is not tied to whichever loop existed when it was created."""
+    so the slot is not tied to whichever loop existed when it was created.
+
+    `cleared` counts the clears (not the gets), so a reader still holding an item
+    it took can tell that the slot has been cleared since."""
 
     def __init__(self):
         self._item: Any = None
         self._has_item = False
+        self.cleared = 0
         self._ready: Optional[asyncio.Event] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -65,11 +69,16 @@ class LatestOnly:
             await ready.wait()
             if self._has_item:
                 item = self._item
-                self.clear()
+                self._empty()
                 return item
             ready.clear()
 
     def clear(self) -> None:
+        """Drop the waiting item, and tell holders of earlier items to drop theirs."""
+        self.cleared += 1
+        self._empty()
+
+    def _empty(self) -> None:
         self._item = None
         self._has_item = False
         if self._ready is not None:

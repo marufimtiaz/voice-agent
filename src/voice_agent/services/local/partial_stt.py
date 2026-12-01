@@ -94,26 +94,39 @@ class PartialSTTService(BaseService):
     def _may_start(self) -> bool:
         return time.monotonic() >= self._next_start() and self.gate.partial_may_start()
 
+    @staticmethod
+    def _still_held(cleared: int) -> bool:
+        """Whether a snapshot taken when the slot's clear count was `cleared` still
+        stands. The VAD clears the slot when trailing silence starts, and that
+        covers a snapshot already taken and held here: no pass may start late into
+        the silence and hold up the final."""
+        return queues.partial_audio.cleared == cleared
+
     async def _transcribe_snapshots(self):
         while True:
             snapshot = await queues.partial_audio.get()
+            cleared = queues.partial_audio.cleared
             # Wait for our turn, swapping in any newer snapshot that arrives meanwhile.
-            while self._wanted(snapshot) and not self._may_start():
+            while (self._still_held(cleared) and self._wanted(snapshot)
+                   and not self._may_start()):
                 wait = max(self._next_start() - time.monotonic(), self.POLL_SECONDS)
                 try:
                     snapshot = await asyncio.wait_for(queues.partial_audio.get(), wait)
+                    cleared = queues.partial_audio.cleared
                 except TimeoutError:
                     pass
-            if self._wanted(snapshot):
-                await self._run_pass(snapshot)
+            if self._still_held(cleared) and self._wanted(snapshot):
+                await self._run_pass(snapshot, cleared)
 
-    async def _run_pass(self, snapshot: Snapshot):
+    async def _run_pass(self, snapshot: Snapshot, cleared: int):
         if snapshot.utterance != self.utterance:
             self.agreement.reset()
             self.utterance = snapshot.utterance
 
         loop = asyncio.get_running_loop()
         async with self.gate.partial():
+            if not self._still_held(cleared):
+                return  # cleared while waiting for the lock
             self.last_start = time.monotonic()
             hypothesis = await loop.run_in_executor(None, transcribe, self.model, snapshot.audio)
             took = time.monotonic() - self.last_start
